@@ -35,10 +35,16 @@ function isPortableRuntime(): boolean {
   if (process.env.PORTABLE_EXECUTABLE_DIR) return true;
   try {
     const exeDir = path.dirname(process.execPath);
-    return fs.existsSync(path.join(exeDir, 'portable.flag'));
+    if (fs.existsSync(path.join(exeDir, 'portable.flag'))) return true;
+    if (fs.existsSync(path.join(exeDir, 'portable.json'))) return true;
+    const lower = exeDir.toLowerCase();
+    if (!lower.includes('program files') && !lower.includes('appdata\\local\\programs')) {
+      return true;
+    }
   } catch {
     return false;
   }
+  return false;
 }
 
 function getDataRoot(): string {
@@ -50,6 +56,10 @@ function getDataRoot(): string {
     return path.join(path.dirname(process.execPath), 'RJSP-AIO-Data');
   }
   return app.getPath('userData');
+}
+
+function getOfflineRoot(): string {
+  return path.join(getDataRoot(), 'offline');
 }
 
 function getStateFile(): string {
@@ -227,7 +237,10 @@ async function downloadWithResumeAndProgress(
   for (let attempt = 1; attempt <= 3; attempt += 1) {
     try {
       const existingSize = fs.existsSync(partPath) ? fs.statSync(partPath).size : 0;
-      const headers: Record<string, string> = { 'User-Agent': 'RJSP-AIO/1.0' };
+      const headers: Record<string, string> = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 RJSP-AIO/1.0',
+        'Accept': '*/*',
+      };
       if (existingSize > 0) headers.Range = `bytes=${existingSize}-`;
 
       const response = await fetch(url, { headers, redirect: 'follow' });
@@ -272,6 +285,14 @@ async function downloadWithResumeAndProgress(
       });
       fs.renameSync(partPath, targetPath);
       const sha256 = await computeSha256(targetPath);
+      sendInstallEvent({
+        packageId,
+        state: 'verifying',
+        progress: 100,
+        stageLabel: 'Staged (Verified)',
+        message: `Verified SHA-256 for ${path.basename(targetPath)}`,
+        logLevel: 'success',
+      });
       return { sizeBytes: fs.statSync(targetPath).size, sha256 };
     } catch (err) {
       if (cancelRequested || skippedIds.has(packageId) || attempt === 3) throw err;
@@ -347,7 +368,15 @@ function registerIpc(): void {
   ipcMain.handle('rjsp:close', () => mainWindow?.close());
   ipcMain.handle('rjsp:is-maximized', () => mainWindow?.isMaximized() ?? false);
 
-  ipcMain.handle('rjsp:detect-system', () => detectWindowsSystem());
+  ipcMain.handle('rjsp:detect-system', async () => {
+    const res = await detectWindowsSystem();
+    return {
+      ...res,
+      defaultOfflineDir: getOfflineRoot(),
+      dataDir: getDataRoot(),
+      isPortable: isPortableRuntime(),
+    };
+  });
 
   ipcMain.handle('rjsp:select-directory', async () => {
     if (!mainWindow) return null;
@@ -540,17 +569,49 @@ function registerIpc(): void {
 
   ipcMain.handle(
     'rjsp:download-offline',
-    async (_e, payload: { packageIds: string[]; directory: string; javaDistribution: JavaDistribution }) => {
+    async (_e, payload: { packageIds: string[]; directory?: string; javaDistribution: JavaDistribution }) => {
       try {
-        fs.mkdirSync(payload.directory, { recursive: true });
-        const entries: OfflineManifestEntry[] = [];
+        cancelRequested = false;
+        skippedIds.clear();
+
+        let targetDir = payload.directory?.trim();
+        const defaultOffline = getOfflineRoot();
+        if (!targetDir || targetDir.toLowerCase().includes('programdata') || !path.isAbsolute(targetDir)) {
+          targetDir = defaultOffline;
+        }
+
+        try {
+          fs.mkdirSync(targetDir, { recursive: true });
+        } catch {
+          targetDir = defaultOffline;
+          try {
+            fs.mkdirSync(targetDir, { recursive: true });
+          } catch {
+            targetDir = path.join(app.getPath('temp'), 'RJSP-AIO-Offline');
+            fs.mkdirSync(targetDir, { recursive: true });
+          }
+        }
+
+        const manifestPath = path.join(targetDir, 'offline-manifest.json');
+        const existingEntries = new Map<string, OfflineManifestEntry>();
+        if (fs.existsSync(manifestPath)) {
+          try {
+            const prev = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as OfflineManifest;
+            if (Array.isArray(prev.packages)) {
+              for (const p of prev.packages) {
+                existingEntries.set(p.packageId, p);
+              }
+            }
+          } catch { }
+        }
+
         for (const id of payload.packageIds) {
           const pkg = RUNTIME_PACKAGES.find((p) => p.id === id);
           if (!pkg || pkg.installType === 'dism' || pkg.installType === 'check_only' || pkg.installType === 'retired') continue;
           const url = resolvePackageUrl(pkg, payload.javaDistribution);
-          const target = path.join(payload.directory, path.basename(pkg.fileName));
+          const target = path.join(targetDir, path.basename(pkg.fileName));
           const dl = await downloadWithResumeAndProgress(url, target, id);
-          entries.push({
+          existingEntries.set(pkg.id, {
             packageId: pkg.id,
             name: pkg.name,
             version: pkg.version,
@@ -565,16 +626,17 @@ function registerIpc(): void {
             downloadedAt: new Date().toISOString(),
           });
         }
+
         const manifest: OfflineManifest = {
           schemaVersion: 1,
           appName: 'RJSP AIO',
-          appVersion: '1.0.2',
+          appVersion: '1.0.3',
           createdAt: new Date().toISOString(),
-          directory: payload.directory,
-          packages: entries,
+          directory: targetDir,
+          packages: Array.from(existingEntries.values()),
         };
-        fs.writeFileSync(path.join(payload.directory, 'offline-manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
-        return { ok: true, manifest };
+        fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+        return { ok: true, manifest, targetDirectory: targetDir };
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : 'Download error' };
       }

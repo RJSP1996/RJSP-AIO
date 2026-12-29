@@ -77,10 +77,17 @@ export function useAppState() {
   const [offlineManifest, setOfflineManifest] = useState<OfflineManifest | null>(null);
   const [offlineDir, setOfflineDir] = useState<string>('');
   const [stagingOffline, setStagingOffline] = useState(false);
+  const [stagingPackageIds, setStagingPackageIds] = useState<Set<string>>(new Set());
+  const [toastMessage, setToastMessage] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
   const [buildKitFiles, setBuildKitFiles] = useState<BuildKitFileInfo[]>([]);
   const [lastReport, setLastReport] = useState<InstallReport | null>(null);
   const [generatedScript, setGeneratedScript] = useState<string>('');
   const logSeq = useRef(0);
+
+  const stagedPackageIds = useMemo(() => {
+    if (!offlineManifest?.packages) return new Set<string>();
+    return new Set(offlineManifest.packages.filter((p) => p.verified).map((p) => p.packageId));
+  }, [offlineManifest]);
 
   const addLog = useCallback((level: LogLevel, message: string, packageId?: string) => {
     logSeq.current += 1;
@@ -119,6 +126,16 @@ export function useAppState() {
         const map: Record<string, DetectionRecord> = {};
         for (const d of res.detections) map[d.packageId] = d;
         setDetections(map);
+        if (res.defaultOfflineDir) {
+          setOfflineDir(res.defaultOfflineDir);
+          setSettingsState((prev) => {
+            const isProgramData = !prev.offlineDirectory || prev.offlineDirectory.toLowerCase().includes('programdata');
+            if (isProgramData || res.isPortable) {
+              return { ...prev, offlineDirectory: res.defaultOfflineDir! };
+            }
+            return prev;
+          });
+        }
         addLog('success', `Native Windows scan complete: ${res.system.osName} (${res.system.architecture}), ${res.detections.length} checks recorded.`);
       } else {
         const res = await fetch('/api/system/info');
@@ -392,19 +409,36 @@ export function useAppState() {
     async (packageIds: string[]) => {
       if (packageIds.length === 0) return;
       setStagingOffline(true);
+      setStagingPackageIds((prev) => new Set([...prev, ...packageIds]));
       try {
         if (window.rjspNative) {
-          addLog('info', `Downloading ${packageIds.length} packages into ${settings.offlineDirectory}...`);
+          const dir = settings.offlineDirectory || offlineDir || 'offline';
+          addLog('info', `Downloading ${packageIds.length} package(s) into offline cache (${dir})...`);
           const res = await window.rjspNative.downloadOfflineCollection({
             packageIds,
-            directory: settings.offlineDirectory,
+            directory: dir,
             javaDistribution: settings.javaDistribution,
           });
           if (res.manifest) setOfflineManifest(res.manifest);
-          if (res.ok) addLog('success', 'Offline package collection downloaded and verified.');
-          else addLog('error', res.error ?? 'Offline download reported errors.');
+          if (res.targetDirectory) {
+            setOfflineDir(res.targetDirectory);
+            setSettingsState((prev) => ({ ...prev, offlineDirectory: res.targetDirectory! }));
+          }
+          if (res.ok) {
+            const count = packageIds.length;
+            const names = packageIds
+              .map((id) => RUNTIME_PACKAGES.find((p) => p.id === id)?.name || id)
+              .slice(0, 2)
+              .join(', ') + (count > 2 ? ` and ${count - 2} more` : '');
+            addLog('success', `Offline staging complete for ${names}.`);
+            setToastMessage({ type: 'success', text: `Staged ${names} into offline storage.` });
+          } else {
+            addLog('error', res.error ?? 'Offline download reported errors.');
+            setToastMessage({ type: 'error', text: res.error ?? 'Offline download reported errors.' });
+          }
           return;
         }
+
         addLog('info', `Staging ${Math.min(packageIds.length, 8)} packages on preview server with SHA-256 verification...`);
         const res = await fetch('/api/offline/stage', {
           method: 'POST',
@@ -416,7 +450,7 @@ export function useAppState() {
         });
         const data = (await res.json()) as {
           ok: boolean;
-          staged?: unknown[];
+          staged?: Array<{ name: string }>;
           errors?: Array<{ packageId: string; error: string }>;
           manifest?: OfflineManifest;
           error?: string;
@@ -424,21 +458,39 @@ export function useAppState() {
         if (data.manifest) setOfflineManifest(data.manifest);
         if (data.staged && data.staged.length > 0) {
           addLog('success', `Staged ${data.staged.length} real package(s) into offline cache with SHA-256 hashes.`);
+          setToastMessage({ type: 'success', text: `Staged ${data.staged.length} package(s) into offline cache.` });
         }
         if (data.errors && data.errors.length > 0) {
           for (const e of data.errors) {
             addLog('warn', `Offline stage [${e.packageId}]: ${e.error}`, e.packageId);
           }
+          setToastMessage({ type: 'error', text: data.errors[0]?.error ?? 'Staging error' });
         }
-        if (!data.ok && data.error) addLog('error', data.error);
+        if (!data.ok && data.error) {
+          addLog('error', data.error);
+          setToastMessage({ type: 'error', text: data.error });
+        }
       } catch (err) {
-        addLog('error', `Offline staging failed: ${err instanceof Error ? err.message : 'Network error'}`);
+        const msg = err instanceof Error ? err.message : 'Network error';
+        addLog('error', `Offline staging failed: ${msg}`);
+        setToastMessage({ type: 'error', text: `Offline staging failed: ${msg}` });
       } finally {
         setStagingOffline(false);
+        setStagingPackageIds((prev) => {
+          const next = new Set(prev);
+          for (const id of packageIds) next.delete(id);
+          return next;
+        });
       }
     },
-    [settings.offlineDirectory, settings.javaDistribution, addLog]
+    [settings.offlineDirectory, offlineDir, settings.javaDistribution, addLog]
   );
+
+  useEffect(() => {
+    if (!toastMessage) return;
+    const timer = setTimeout(() => setToastMessage(null), 4500);
+    return () => clearTimeout(timer);
+  }, [toastMessage]);
 
   const verifyOfflineCollection = useCallback(async () => {
     try {
@@ -589,6 +641,10 @@ export function useAppState() {
     offlineManifest,
     offlineDir,
     stagingOffline,
+    stagingPackageIds,
+    stagedPackageIds,
+    toastMessage,
+    dismissToast: () => setToastMessage(null),
     stageOfflinePackages,
     verifyOfflineCollection,
     removeOfflinePackage,

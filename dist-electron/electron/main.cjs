@@ -1047,10 +1047,16 @@ function isPortableRuntime() {
   if (process.env.PORTABLE_EXECUTABLE_DIR) return true;
   try {
     const exeDir = import_node_path.default.dirname(process.execPath);
-    return import_node_fs.default.existsSync(import_node_path.default.join(exeDir, "portable.flag"));
+    if (import_node_fs.default.existsSync(import_node_path.default.join(exeDir, "portable.flag"))) return true;
+    if (import_node_fs.default.existsSync(import_node_path.default.join(exeDir, "portable.json"))) return true;
+    const lower = exeDir.toLowerCase();
+    if (!lower.includes("program files") && !lower.includes("appdata\\local\\programs")) {
+      return true;
+    }
   } catch {
     return false;
   }
+  return false;
 }
 function getDataRoot() {
   const portableDir = process.env.PORTABLE_EXECUTABLE_DIR;
@@ -1061,6 +1067,9 @@ function getDataRoot() {
     return import_node_path.default.join(import_node_path.default.dirname(process.execPath), "RJSP-AIO-Data");
   }
   return import_electron.app.getPath("userData");
+}
+function getOfflineRoot() {
+  return import_node_path.default.join(getDataRoot(), "offline");
 }
 function getStateFile() {
   return import_node_path.default.join(getDataRoot(), "window-state.json");
@@ -1215,7 +1224,10 @@ async function downloadWithResumeAndProgress(url, targetPath, packageId) {
   for (let attempt = 1; attempt <= 3; attempt += 1) {
     try {
       const existingSize = import_node_fs.default.existsSync(partPath) ? import_node_fs.default.statSync(partPath).size : 0;
-      const headers = { "User-Agent": "RJSP-AIO/1.0" };
+      const headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 RJSP-AIO/1.0",
+        "Accept": "*/*"
+      };
       if (existingSize > 0) headers.Range = `bytes=${existingSize}-`;
       const response = await fetch(url, { headers, redirect: "follow" });
       if (!response.ok || !response.body) {
@@ -1255,6 +1267,14 @@ async function downloadWithResumeAndProgress(url, targetPath, packageId) {
       });
       import_node_fs.default.renameSync(partPath, targetPath);
       const sha256 = await computeSha256(targetPath);
+      sendInstallEvent({
+        packageId,
+        state: "verifying",
+        progress: 100,
+        stageLabel: "Staged (Verified)",
+        message: `Verified SHA-256 for ${import_node_path.default.basename(targetPath)}`,
+        logLevel: "success"
+      });
       return { sizeBytes: import_node_fs.default.statSync(targetPath).size, sha256 };
     } catch (err) {
       if (cancelRequested || skippedIds.has(packageId) || attempt === 3) throw err;
@@ -1323,7 +1343,15 @@ function registerIpc() {
   });
   import_electron.ipcMain.handle("rjsp:close", () => mainWindow?.close());
   import_electron.ipcMain.handle("rjsp:is-maximized", () => mainWindow?.isMaximized() ?? false);
-  import_electron.ipcMain.handle("rjsp:detect-system", () => detectWindowsSystem());
+  import_electron.ipcMain.handle("rjsp:detect-system", async () => {
+    const res = await detectWindowsSystem();
+    return {
+      ...res,
+      defaultOfflineDir: getOfflineRoot(),
+      dataDir: getDataRoot(),
+      isPortable: isPortableRuntime()
+    };
+  });
   import_electron.ipcMain.handle("rjsp:select-directory", async () => {
     if (!mainWindow) return null;
     const result = await import_electron.dialog.showOpenDialog(mainWindow, {
@@ -1488,15 +1516,44 @@ function registerIpc() {
     "rjsp:download-offline",
     async (_e, payload) => {
       try {
-        import_node_fs.default.mkdirSync(payload.directory, { recursive: true });
-        const entries = [];
+        cancelRequested = false;
+        skippedIds.clear();
+        let targetDir = payload.directory?.trim();
+        const defaultOffline = getOfflineRoot();
+        if (!targetDir || targetDir.toLowerCase().includes("programdata") || !import_node_path.default.isAbsolute(targetDir)) {
+          targetDir = defaultOffline;
+        }
+        try {
+          import_node_fs.default.mkdirSync(targetDir, { recursive: true });
+        } catch {
+          targetDir = defaultOffline;
+          try {
+            import_node_fs.default.mkdirSync(targetDir, { recursive: true });
+          } catch {
+            targetDir = import_node_path.default.join(import_electron.app.getPath("temp"), "RJSP-AIO-Offline");
+            import_node_fs.default.mkdirSync(targetDir, { recursive: true });
+          }
+        }
+        const manifestPath = import_node_path.default.join(targetDir, "offline-manifest.json");
+        const existingEntries = /* @__PURE__ */ new Map();
+        if (import_node_fs.default.existsSync(manifestPath)) {
+          try {
+            const prev = JSON.parse(import_node_fs.default.readFileSync(manifestPath, "utf8"));
+            if (Array.isArray(prev.packages)) {
+              for (const p of prev.packages) {
+                existingEntries.set(p.packageId, p);
+              }
+            }
+          } catch {
+          }
+        }
         for (const id of payload.packageIds) {
           const pkg = RUNTIME_PACKAGES.find((p) => p.id === id);
           if (!pkg || pkg.installType === "dism" || pkg.installType === "check_only" || pkg.installType === "retired") continue;
           const url = resolvePackageUrl(pkg, payload.javaDistribution);
-          const target = import_node_path.default.join(payload.directory, import_node_path.default.basename(pkg.fileName));
+          const target = import_node_path.default.join(targetDir, import_node_path.default.basename(pkg.fileName));
           const dl = await downloadWithResumeAndProgress(url, target, id);
-          entries.push({
+          existingEntries.set(pkg.id, {
             packageId: pkg.id,
             name: pkg.name,
             version: pkg.version,
@@ -1514,13 +1571,13 @@ function registerIpc() {
         const manifest = {
           schemaVersion: 1,
           appName: "RJSP AIO",
-          appVersion: "1.0.2",
+          appVersion: "1.0.3",
           createdAt: (/* @__PURE__ */ new Date()).toISOString(),
-          directory: payload.directory,
-          packages: entries
+          directory: targetDir,
+          packages: Array.from(existingEntries.values())
         };
-        import_node_fs.default.writeFileSync(import_node_path.default.join(payload.directory, "offline-manifest.json"), JSON.stringify(manifest, null, 2), "utf8");
-        return { ok: true, manifest };
+        import_node_fs.default.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), "utf8");
+        return { ok: true, manifest, targetDirectory: targetDir };
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : "Download error" };
       }

@@ -139,7 +139,7 @@ export function SettingsView({ settings, onUpdate }: SettingsViewProps) {
             <h2 className="text-lg font-bold text-[#f1f5f9]">RJSP AIO</h2>
             <div className="text-sm text-[#cbd5e1]">Made by: RJSP (Rodney Jan S. Parian)</div>
             <div className="text-xs text-[#8b95a5] mt-0.5">
-              Version 1.0.2 · Shared UI for Web Preview &amp; Native Windows Desktop (Electron + NSIS)
+              Version 1.0.3 · Shared UI for Web Preview &amp; Native Windows Desktop (Electron + NSIS)
             </div>
           </div>
         </div>

@@ -13,6 +13,7 @@ import {
   Copy,
   Check,
   HardDriveDownload,
+  Loader2,
 } from 'lucide-react';
 import { RUNTIME_PACKAGES } from '../shared/catalog';
 import { estimateTotalSizeMB, formatBytes } from '../shared/rules';
@@ -34,6 +35,8 @@ interface QueueViewProps {
   onVerifyQueueUrls: (ids: string[]) => void;
   onStageQueueOffline: (ids: string[]) => void;
   stagingOffline: boolean;
+  stagingPackageIds?: Set<string>;
+  stagedPackageIds?: Set<string>;
   onPlanExpress: () => void;
 }
 
@@ -66,6 +69,8 @@ export function QueueView({
   onVerifyQueueUrls,
   onStageQueueOffline,
   stagingOffline,
+  stagingPackageIds = new Set(),
+  stagedPackageIds = new Set(),
   onPlanExpress,
 }: QueueViewProps) {
   const [showScript, setShowScript] = useState(false);
@@ -301,15 +306,43 @@ export function QueueView({
                   </div>
 
                   <div className="flex items-center gap-1.5 shrink-0 pl-9 sm:pl-0">
-                    {!isNative && item.state === 'planned' && downloadableIds.includes(item.packageId) && (
-                      <button
-                        type="button"
-                        onClick={() => onStageQueueOffline([item.packageId])}
-                        disabled={stagingOffline}
-                        className="px-2.5 py-1.5 rounded-md bg-[#2a3039] hover:bg-[#323944] border border-white/[0.07] text-[11px] font-medium text-[#e2e8f0] disabled:opacity-45 btn-press"
-                      >
-                        Stage Offline
-                      </button>
+                    {downloadableIds.includes(item.packageId) && (
+                      (() => {
+                        const isStagingThis = stagingPackageIds.has(item.packageId);
+                        const isStaged = stagedPackageIds.has(item.packageId);
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => onStageQueueOffline([item.packageId])}
+                            disabled={isStagingThis || stagingOffline}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-[11px] font-medium border btn-press transition-colors ${
+                              isStagingThis
+                                ? 'bg-[#2a3039] text-[#cbd5e1] border-white/[0.12]'
+                                : isStaged
+                                ? 'bg-emerald-950/40 hover:bg-emerald-900/50 text-emerald-300 border-emerald-500/30'
+                                : 'bg-[#2a3039] hover:bg-[#323944] text-[#e2e8f0] border-white/[0.07]'
+                            }`}
+                            title={isStaged ? 'Verified in offline storage (click to re-download).' : 'Download and verify into offline storage.'}
+                          >
+                            {isStagingThis ? (
+                              <>
+                                <Loader2 size={12} className="animate-spin text-[var(--accent)]" />
+                                <span>Staging...</span>
+                              </>
+                            ) : isStaged ? (
+                              <>
+                                <Check size={12} className="text-emerald-400" />
+                                <span>Staged</span>
+                              </>
+                            ) : (
+                              <>
+                                <HardDriveDownload size={12} />
+                                <span>Stage</span>
+                              </>
+                            )}
+                          </button>
+                        );
+                      })()
                     )}
                     {(item.state === 'pending' || item.state === 'planned' || item.state === 'downloading') && (
                       <button

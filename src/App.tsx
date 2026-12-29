@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { CheckCircle2, AlertCircle, Info, X } from 'lucide-react';
 import { TitleBar } from './components/TitleBar';
 import { Sidebar } from './components/Sidebar';
 import { DashboardView } from './components/DashboardView';
@@ -93,7 +94,28 @@ export default function App() {
           onCloseMobile={() => setMobileNavOpen(false)}
         />
 
-        <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
+        <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden relative">
+          {state.toastMessage && (
+            <div className="absolute top-3 right-4 z-50 flex items-center gap-2.5 px-3.5 py-2.5 rounded-lg bg-[#20242a] border border-white/[0.14] shadow-2xl text-xs text-[#f1f5f9] max-w-md animate-in fade-in slide-in-from-top-1">
+              {state.toastMessage.type === 'success' ? (
+                <CheckCircle2 size={15} className="text-emerald-400 shrink-0" />
+              ) : state.toastMessage.type === 'error' ? (
+                <AlertCircle size={15} className="text-rose-400 shrink-0" />
+              ) : (
+                <Info size={15} className="text-blue-400 shrink-0" />
+              )}
+              <span className="flex-1 text-[#e2e8f0] font-medium leading-snug">{state.toastMessage.text}</span>
+              <button
+                type="button"
+                onClick={state.dismissToast}
+                className="text-[#8b95a5] hover:text-white p-0.5 rounded shrink-0 btn-press"
+                aria-label="Dismiss notification"
+              >
+                <X size={13} />
+              </button>
+            </div>
+          )}
+
           <main className="flex-1 overflow-y-auto bg-[#16181c]">
             {activeSection === 'dashboard' && (
               <DashboardView
@@ -124,6 +146,8 @@ export default function App() {
                 onVerifyUrls={(ids) => void state.verifyOfficialUrls(ids)}
                 onStageOffline={(ids) => void state.stageOfflinePackages(ids)}
                 stagingOffline={state.stagingOffline}
+                stagingPackageIds={state.stagingPackageIds}
+                stagedPackageIds={state.stagedPackageIds}
                 onQueueSelected={handleQueueSelected}
               />
             )}
@@ -144,6 +168,8 @@ export default function App() {
                 onVerifyQueueUrls={(ids) => void state.verifyOfficialUrls(ids)}
                 onStageQueueOffline={(ids) => void state.stageOfflinePackages(ids)}
                 stagingOffline={state.stagingOffline}
+                stagingPackageIds={state.stagingPackageIds}
+                stagedPackageIds={state.stagedPackageIds}
                 onPlanExpress={() => handleStartMode('express')}
               />
             )}

@@ -90,7 +90,7 @@ function readManifest(): OfflineManifest {
   return {
     schemaVersion: 1,
     appName: 'RJSP AIO',
-    appVersion: '1.0.2',
+    appVersion: '1.0.3',
     createdAt: new Date().toISOString(),
     directory: OFFLINE_BASE_DIR,
     packages: [],
@@ -176,7 +176,7 @@ function parseMode(input: unknown): InstallMode {
 }
 
 const BUILD_KIT_DIR = path.resolve(ROOT_DIR, 'dist-kit');
-const BUILD_KIT_ZIP_NAME = 'RJSP-AIO-BuildKit-1.0.2.zip';
+const BUILD_KIT_ZIP_NAME = 'RJSP-AIO-BuildKit-1.0.3.zip';
 const BUILD_KIT_ZIP_PATH = path.resolve(BUILD_KIT_DIR, BUILD_KIT_ZIP_NAME);
 
 const BUILD_KIT_PATHS: Array<{ path: string; role: string }> = [

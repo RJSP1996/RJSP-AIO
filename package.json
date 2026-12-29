@@ -1,7 +1,7 @@
 {
   "name": "rjsp-runtime-installer",
   "private": true,
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "RJSP AIO - Windows All-in-One Runtime Installer. Made by: RJSP (Rodney Jan S. Parian)",
   "author": "RJSP (Rodney Jan S. Parian)",
   "type": "module",

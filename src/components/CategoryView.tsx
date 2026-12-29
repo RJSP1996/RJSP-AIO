@@ -9,6 +9,8 @@ import {
   ListPlus,
   ShieldCheck,
   AlertCircle,
+  Loader2,
+  Check,
 } from 'lucide-react';
 import {
   JAVA_DISTRIBUTIONS,
@@ -42,6 +44,8 @@ interface CategoryViewProps {
   onVerifyUrls: (ids: string[]) => void;
   onStageOffline: (ids: string[]) => void;
   stagingOffline: boolean;
+  stagingPackageIds?: Set<string>;
+  stagedPackageIds?: Set<string>;
   onQueueSelected: (ids: string[]) => void;
 }
 
@@ -59,6 +63,8 @@ export function CategoryView({
   onVerifyUrls,
   onStageOffline,
   stagingOffline,
+  stagingPackageIds = new Set(),
+  stagedPackageIds = new Set(),
   onQueueSelected,
 }: CategoryViewProps) {
   const meta = getCategoryMeta(categoryId);
@@ -380,17 +386,43 @@ export function CategoryView({
                       <td className="px-3.5 py-3 align-top text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
                           {selectable && pkg.installType !== 'dism' && (
-                            <button
-                              type="button"
-                              onClick={() => onStageOffline([pkg.id])}
-                              disabled={stagingOffline}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-[#2a3039] hover:bg-[#323944] text-[11px] font-medium text-[#e2e8f0] border border-white/[0.07] disabled:opacity-45 btn-press"
-                              title="Download and verify into offline cache"
-                              aria-label={`Stage ${pkg.name} offline`}
-                            >
-                              <HardDriveDownload size={12} />
-                              <span>Stage</span>
-                            </button>
+                            (() => {
+                              const isStagingThis = stagingPackageIds.has(pkg.id);
+                              const isStaged = stagedPackageIds.has(pkg.id);
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => onStageOffline([pkg.id])}
+                                  disabled={isStagingThis || stagingOffline}
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-[11px] font-medium border btn-press transition-colors ${
+                                    isStagingThis
+                                      ? 'bg-[#2a3039] text-[#cbd5e1] border-white/[0.12]'
+                                      : isStaged
+                                      ? 'bg-emerald-950/40 hover:bg-emerald-900/50 text-emerald-300 border-emerald-500/30'
+                                      : 'bg-[#2a3039] hover:bg-[#323944] text-[#e2e8f0] border-white/[0.07]'
+                                  }`}
+                                  title={isStaged ? 'Verified in offline storage (click to re-download).' : 'Download and verify into offline storage.'}
+                                  aria-label={`Stage ${pkg.name} offline`}
+                                >
+                                  {isStagingThis ? (
+                                    <>
+                                      <Loader2 size={12} className="animate-spin text-[var(--accent)]" />
+                                      <span>Staging...</span>
+                                    </>
+                                  ) : isStaged ? (
+                                    <>
+                                      <Check size={12} className="text-emerald-400" />
+                                      <span>Staged</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <HardDriveDownload size={12} />
+                                      <span>Stage</span>
+                                    </>
+                                  )}
+                                </button>
+                              );
+                            })()
                           )}
                           {selectable && (
                             <button

@@ -249,7 +249,13 @@ export interface RJSPNativeAPI {
   closeWindow: () => Promise<void>;
   isWindowMaximized: () => Promise<boolean>;
   onMaximizedChange: (cb: (maximized: boolean) => void) => () => void;
-  detectSystem: () => Promise<{ system: SystemInfo; detections: DetectionRecord[] }>;
+  detectSystem: () => Promise<{
+    system: SystemInfo;
+    detections: DetectionRecord[];
+    defaultOfflineDir?: string;
+    isPortable?: boolean;
+    dataDir?: string;
+  }>;
   createRestorePoint: (description: string) => Promise<{ ok: boolean; message: string }>;
   requestAdminRelaunch: () => Promise<{ ok: boolean; message: string }>;
   selectDirectory: () => Promise<string | null>;
@@ -264,9 +270,9 @@ export interface RJSPNativeAPI {
   onInstallEvent: (cb: (event: NativeInstallEvent) => void) => () => void;
   downloadOfflineCollection: (payload: {
     packageIds: string[];
-    directory: string;
+    directory?: string;
     javaDistribution: JavaDistribution;
-  }) => Promise<{ ok: boolean; manifest?: OfflineManifest; error?: string }>;
+  }) => Promise<{ ok: boolean; manifest?: OfflineManifest; targetDirectory?: string; error?: string }>;
   verifyOfflineDirectory: (directory: string) => Promise<{
     ok: boolean;
     manifest?: OfflineManifest;

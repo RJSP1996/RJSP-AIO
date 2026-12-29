@@ -174,7 +174,7 @@ export function Sidebar({
       </nav>
 
       <div className="px-4 py-3 border-t border-white/[0.06] text-[11px] leading-relaxed text-[#707a88]">
-        <div className="font-medium text-[#a1aab7]">RJSP AIO v1.0.2</div>
+        <div className="font-medium text-[#a1aab7]">RJSP AIO v1.0.3</div>
         <div>Made by: RJSP (Rodney Jan S. Parian)</div>
       </div>
     </div>
