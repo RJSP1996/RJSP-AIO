@@ -1,0 +1,6 @@
+{
+  "name": "RJSP AIO",
+  "description": "RJSP AIO — All-in-One Windows runtime and dependency installer for freshly formatted computers. Made by: RJSP (Rodney Jan S. Parian).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

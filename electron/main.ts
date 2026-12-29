@@ -1,0 +1,647 @@
+import { app, BrowserWindow, dialog, ipcMain, screen, shell } from 'electron';
+import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { RUNTIME_PACKAGES, resolvePackageUrl } from '../src/shared/catalog';
+import { isOfficialHttpsUrl } from '../src/shared/rules';
+import type {
+  AppSettings,
+  DetectionRecord,
+  InstallMode,
+  InstallReport,
+  JavaDistribution,
+  NativeInstallEvent,
+  OfflineManifest,
+  OfflineManifestEntry,
+  SystemInfo,
+} from '../src/shared/types';
+
+interface WindowState {
+  width: number;
+  height: number;
+  x?: number;
+  y?: number;
+  isMaximized?: boolean;
+}
+
+const APP_ID = 'com.rjsp.aio';
+let mainWindow: BrowserWindow | null = null;
+let cancelRequested = false;
+const skippedIds = new Set<string>();
+
+function isPortableRuntime(): boolean {
+  if (process.env.PORTABLE_EXECUTABLE_DIR) return true;
+  try {
+    const exeDir = path.dirname(process.execPath);
+    return fs.existsSync(path.join(exeDir, 'portable.flag'));
+  } catch {
+    return false;
+  }
+}
+
+function getDataRoot(): string {
+  const portableDir = process.env.PORTABLE_EXECUTABLE_DIR;
+  if (portableDir) {
+    return path.join(portableDir, 'RJSP-AIO-Data');
+  }
+  if (isPortableRuntime()) {
+    return path.join(path.dirname(process.execPath), 'RJSP-AIO-Data');
+  }
+  return app.getPath('userData');
+}
+
+function getStateFile(): string {
+  return path.join(getDataRoot(), 'window-state.json');
+}
+
+function loadWindowState(): WindowState {
+  const fallback: WindowState = { width: 1280, height: 800 };
+  try {
+    const file = getStateFile();
+    if (!fs.existsSync(file)) return fallback;
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8')) as WindowState;
+    const width = Math.max(960, Math.min(saved.width || 1280, 3840));
+    const height = Math.max(640, Math.min(saved.height || 800, 2160));
+    if (typeof saved.x === 'number' && typeof saved.y === 'number') {
+      const visible = screen.getAllDisplays().some((d) => {
+        const b = d.workArea;
+        return saved.x! >= b.x - 40 && saved.x! < b.x + b.width - 100 && saved.y! >= b.y - 20 && saved.y! < b.y + b.height - 80;
+      });
+      if (visible) return { width, height, x: saved.x, y: saved.y, isMaximized: Boolean(saved.isMaximized) };
+    }
+    return { width, height, isMaximized: Boolean(saved.isMaximized) };
+  } catch {
+    return fallback;
+  }
+}
+
+function saveWindowState(win: BrowserWindow): void {
+  try {
+    const isMaximized = win.isMaximized();
+    const bounds = isMaximized ? win.getNormalBounds() : win.getBounds();
+    const payload: WindowState = {
+      width: bounds.width,
+      height: bounds.height,
+      x: bounds.x,
+      y: bounds.y,
+      isMaximized,
+    };
+    fs.mkdirSync(path.dirname(getStateFile()), { recursive: true });
+    fs.writeFileSync(getStateFile(), JSON.stringify(payload, null, 2), 'utf8');
+  } catch {
+    // Non-fatal
+  }
+}
+
+function getIconPath(): string {
+  const ico = path.join(app.getAppPath(), 'build', 'icon.ico');
+  if (fs.existsSync(ico)) return ico;
+  const png = path.join(app.getAppPath(), 'build', 'icon.png');
+  return png;
+}
+
+function sendInstallEvent(evt: NativeInstallEvent): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('rjsp:install-event', evt);
+  }
+}
+
+function execFileAsync(cmd: string, args: string[], timeoutMs = 120000): Promise<{ code: number; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
+    const child = spawn(cmd, args, { shell: false, windowsHide: true });
+    let stdout = '';
+    let stderr = '';
+    const timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {
+        // Ignore
+      }
+      resolve({ code: -1, stdout, stderr: `${stderr}\nProcess timed out.` });
+    }, timeoutMs);
+
+    child.stdout?.on('data', (chunk) => {
+      stdout += String(chunk);
+    });
+    child.stderr?.on('data', (chunk) => {
+      stderr += String(chunk);
+    });
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      resolve({ code: -1, stdout, stderr: err.message });
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      resolve({ code: code ?? -1, stdout, stderr });
+    });
+  });
+}
+
+async function detectWindowsSystem(): Promise<{ system: SystemInfo; detections: DetectionRecord[] }> {
+  const scanScript = path.join(app.getAppPath(), 'scripts', 'scan-system.ps1');
+  if (process.platform === 'win32' && fs.existsSync(scanScript)) {
+    const res = await execFileAsync(
+      'powershell.exe',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scanScript, '-StdoutJson'],
+      45000
+    );
+    if (res.code === 0 && res.stdout.trim()) {
+      try {
+        const parsed = JSON.parse(res.stdout.trim()) as {
+          system: SystemInfo;
+          detections: DetectionRecord[];
+        };
+        return {
+          system: { ...parsed.system, executionEnv: 'windows-native' },
+          detections: parsed.detections,
+        };
+      } catch {
+        // Fall through to baseline host info
+      }
+    }
+  }
+
+  return {
+    system: {
+      executionEnv: process.platform === 'win32' ? 'windows-native' : 'web-preview',
+      osName: `${os.type()} ${os.release()}`,
+      osPlatform: process.platform,
+      osVersion: os.release(),
+      buildNumber: os.release().split('.').pop() || '0',
+      architecture: process.arch === 'x64' ? 'x64' : process.arch === 'arm64' ? 'arm64' : 'x86',
+      hostname: os.hostname(),
+      cpuModel: os.cpus()[0]?.model?.trim() || 'Unknown CPU',
+      ramTotalGB: Math.round((os.totalmem() / 1024 ** 3) * 10) / 10,
+      diskFreeGB: 0,
+      diskTotalGB: 0,
+      gpuName: 'Pending WMI scan',
+      gpuVendor: 'unknown',
+      isAdmin: false,
+      internetConnected: true,
+      directXVersion: process.platform === 'win32' ? 'DirectX 12' : 'N/A',
+      powershellAvailable: process.platform === 'win32',
+      scannedAt: new Date().toISOString(),
+    },
+    detections: [],
+  };
+}
+
+async function computeSha256(filePath: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const stream = fs.createReadStream(filePath);
+    stream.on('error', reject);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('end', () => resolve(hash.digest('hex')));
+  });
+}
+
+async function verifyAuthenticodeSignature(filePath: string): Promise<{ valid: boolean; status: string }> {
+  if (process.platform !== 'win32' || filePath.toLowerCase().endsWith('.zip')) {
+    return { valid: true, status: 'NotApplicable' };
+  }
+  const safePath = filePath.replaceAll("'", "''");
+  const res = await execFileAsync('powershell.exe', [
+    '-NoProfile',
+    '-Command',
+    `(Get-AuthenticodeSignature -LiteralPath '${safePath}').Status.ToString()`,
+  ]);
+  const status = res.stdout.trim() || 'Unknown';
+  return { valid: status === 'Valid', status };
+}
+
+async function downloadWithResumeAndProgress(
+  url: string,
+  targetPath: string,
+  packageId: string
+): Promise<{ sizeBytes: number; sha256: string }> {
+  if (!isOfficialHttpsUrl(url)) {
+    throw new Error('Blocked non-HTTPS or non-official vendor URL.');
+  }
+
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  const partPath = `${targetPath}.part`;
+
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      const existingSize = fs.existsSync(partPath) ? fs.statSync(partPath).size : 0;
+      const headers: Record<string, string> = { 'User-Agent': 'RJSP-AIO/1.0' };
+      if (existingSize > 0) headers.Range = `bytes=${existingSize}-`;
+
+      const response = await fetch(url, { headers, redirect: 'follow' });
+      if (!response.ok || !response.body) {
+        if (response.status === 416 && fs.existsSync(partPath)) {
+          fs.renameSync(partPath, targetPath);
+          return { sizeBytes: fs.statSync(targetPath).size, sha256: await computeSha256(targetPath) };
+        }
+        throw new Error(`HTTP ${response.status} from vendor`);
+      }
+
+      const isResume = response.status === 206;
+      const contentLen = Number.parseInt(response.headers.get('content-length') || '0', 10);
+      const totalBytes = isResume ? existingSize + contentLen : contentLen;
+      let downloaded = isResume ? existingSize : 0;
+
+      const out = fs.createWriteStream(partPath, { flags: isResume ? 'a' : 'w' });
+      const reader = response.body.getReader();
+
+      while (true) {
+        if (cancelRequested || skippedIds.has(packageId)) {
+          out.destroy();
+          throw new Error('Cancelled');
+        }
+        const { done, value } = await reader.read();
+        if (done) break;
+        downloaded += value.byteLength;
+        out.write(value);
+        const pct = totalBytes > 0 ? Math.min(99, Math.round((downloaded / totalBytes) * 100)) : 50;
+        sendInstallEvent({
+          packageId,
+          state: 'downloading',
+          progress: pct,
+          stageLabel: `Downloading (${pct}%)`,
+          downloadBytes: downloaded,
+          totalBytes: totalBytes || undefined,
+        });
+      }
+
+      await new Promise<void>((resolve, reject) => {
+        out.end((err?: Error | null) => (err ? reject(err) : resolve()));
+      });
+      fs.renameSync(partPath, targetPath);
+      const sha256 = await computeSha256(targetPath);
+      return { sizeBytes: fs.statSync(targetPath).size, sha256 };
+    } catch (err) {
+      if (cancelRequested || skippedIds.has(packageId) || attempt === 3) throw err;
+      sendInstallEvent({
+        packageId,
+        state: 'downloading',
+        progress: 0,
+        stageLabel: `Retry ${attempt + 1}/3...`,
+        message: `Download retry ${attempt + 1}/3: ${err instanceof Error ? err.message : 'Error'}`,
+        logLevel: 'warn',
+      });
+      await new Promise((r) => setTimeout(r, 1500 * attempt));
+    }
+  }
+  throw new Error('Download failed after 3 attempts.');
+}
+
+function createWindow(): void {
+  const state = loadWindowState();
+  mainWindow = new BrowserWindow({
+    width: state.width,
+    height: state.height,
+    x: state.x,
+    y: state.y,
+    minWidth: 960,
+    minHeight: 640,
+    frame: false,
+    title: 'RJSP AIO',
+    backgroundColor: '#16181c',
+    icon: getIconPath(),
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  if (state.isMaximized) {
+    mainWindow.maximize();
+  }
+
+  mainWindow.once('ready-to-show', () => {
+    mainWindow?.show();
+  });
+
+  mainWindow.on('maximize', () => mainWindow?.webContents.send('rjsp:maximized', true));
+  mainWindow.on('unmaximize', () => mainWindow?.webContents.send('rjsp:maximized', false));
+  mainWindow.on('close', () => {
+    if (mainWindow) saveWindowState(mainWindow);
+  });
+
+  const devUrl = process.env.RJSP_DEV_URL;
+  if (devUrl) {
+    void mainWindow.loadURL(devUrl);
+  } else {
+    void mainWindow.loadFile(path.join(app.getAppPath(), 'dist', 'index.html'));
+  }
+}
+
+function registerIpc(): void {
+  ipcMain.handle('rjsp:minimize', () => mainWindow?.minimize());
+  ipcMain.handle('rjsp:toggle-maximize', () => {
+    if (!mainWindow) return false;
+    if (mainWindow.isMaximized()) {
+      mainWindow.unmaximize();
+      return false;
+    }
+    mainWindow.maximize();
+    return true;
+  });
+  ipcMain.handle('rjsp:close', () => mainWindow?.close());
+  ipcMain.handle('rjsp:is-maximized', () => mainWindow?.isMaximized() ?? false);
+
+  ipcMain.handle('rjsp:detect-system', () => detectWindowsSystem());
+
+  ipcMain.handle('rjsp:select-directory', async () => {
+    if (!mainWindow) return null;
+    const result = await dialog.showOpenDialog(mainWindow, {
+      properties: ['openDirectory', 'createDirectory'],
+      title: 'Select Offline Package Directory',
+    });
+    return result.canceled ? null : result.filePaths[0] ?? null;
+  });
+
+  ipcMain.handle('rjsp:create-restore-point', async (_e, description: string) => {
+    if (process.platform !== 'win32') {
+      return { ok: false, message: 'System Restore Points are only supported on Windows.' };
+    }
+    const safeDesc = String(description || 'RJSP AIO').replaceAll("'", "''");
+    const res = await execFileAsync('powershell.exe', [
+      '-NoProfile',
+      '-Command',
+      `try { Checkpoint-Computer -Description '${safeDesc}' -RestorePointType 'APPLICATION_INSTALL' -ErrorAction Stop; 'OK' } catch { $_.Exception.Message; exit 1 }`,
+    ]);
+    return { ok: res.code === 0, message: res.code === 0 ? 'System Restore Point created.' : res.stderr || res.stdout };
+  });
+
+  ipcMain.handle('rjsp:request-admin', async () => {
+    if (process.platform !== 'win32') {
+      return { ok: false, message: 'UAC elevation is only available on Windows.' };
+    }
+    const exe = process.execPath.replaceAll("'", "''");
+    const res = await execFileAsync('powershell.exe', [
+      '-NoProfile',
+      '-Command',
+      `Start-Process -FilePath '${exe}' -Verb RunAs`,
+    ]);
+    if (res.code === 0) {
+      app.quit();
+      return { ok: true, message: 'Relaunching with administrator privileges.' };
+    }
+    return { ok: false, message: 'Elevation cancelled or declined by user.' };
+  });
+
+  ipcMain.handle('rjsp:cancel-queue', () => {
+    cancelRequested = true;
+  });
+
+  ipcMain.handle('rjsp:skip-package', (_e, packageId: string) => {
+    skippedIds.add(String(packageId));
+  });
+
+  ipcMain.handle(
+    'rjsp:run-queue',
+    async (
+      _e,
+      payload: {
+        packageIds: string[];
+        mode: InstallMode;
+        settings: AppSettings;
+        javaDistribution: JavaDistribution;
+      }
+    ): Promise<{ ok: boolean; report: InstallReport }> => {
+      cancelRequested = false;
+      skippedIds.clear();
+      const cacheDir = path.join(getDataRoot(), 'cache');
+      fs.mkdirSync(cacheDir, { recursive: true });
+
+      const { system } = await detectWindowsSystem();
+      const items: InstallReport['items'] = [];
+      let installed = 0;
+      let failed = 0;
+      let skipped = 0;
+      let rebootRequired = 0;
+
+      if (payload.settings.createRestorePoint && process.platform === 'win32') {
+        const rp = await execFileAsync('powershell.exe', [
+          '-NoProfile',
+          '-Command',
+          "try { Checkpoint-Computer -Description 'RJSP AIO' -RestorePointType 'APPLICATION_INSTALL' -ErrorAction Stop } catch {}",
+        ]);
+        if (rp.code === 0) {
+          sendInstallEvent({ packageId: 'system', state: 'checking', progress: 0, stageLabel: 'Restore point created', message: 'Created Windows System Restore Point.', logLevel: 'success' });
+        }
+      }
+
+      for (const id of payload.packageIds) {
+        if (cancelRequested) {
+          sendInstallEvent({ packageId: id, state: 'cancelled', progress: 0, stageLabel: 'Cancelled' });
+          items.push({ packageId: id, name: id, version: '', architecture: 'any', outcome: 'Skipped', detail: 'Cancelled by user' });
+          skipped += 1;
+          continue;
+        }
+        const pkg = RUNTIME_PACKAGES.find((p) => p.id === id);
+        if (!pkg) continue;
+        if (skippedIds.has(id)) {
+          sendInstallEvent({ packageId: id, state: 'skipped', progress: 0, stageLabel: 'Skipped' });
+          items.push({ packageId: id, name: pkg.name, version: pkg.version, architecture: pkg.architecture, outcome: 'Skipped', detail: 'Skipped by user' });
+          skipped += 1;
+          continue;
+        }
+
+        try {
+          if (pkg.installType === 'dism' && pkg.dismFeature) {
+            sendInstallEvent({ packageId: id, state: 'installing', progress: 40, stageLabel: `Enabling ${pkg.dismFeature}...` });
+            const res = await execFileAsync('dism.exe', ['/Online', '/Enable-Feature', `/FeatureName:${pkg.dismFeature}`, '/All', '/NoRestart'], 300000);
+            const needReboot = res.code === 3010;
+            if (res.code === 0 || needReboot) {
+              installed += 1;
+              if (needReboot) rebootRequired += 1;
+              sendInstallEvent({
+                packageId: id,
+                state: needReboot ? 'reboot_required' : 'completed',
+                progress: 100,
+                stageLabel: needReboot ? 'Enabled (Reboot Required)' : 'Enabled',
+                exitCode: res.code,
+                rebootRequired: needReboot,
+                message: `DISM feature ${pkg.dismFeature} exited with ${res.code}`,
+                logLevel: needReboot ? 'warn' : 'success',
+              });
+              items.push({ packageId: id, name: pkg.name, version: pkg.version, architecture: pkg.architecture, outcome: 'Installed', rebootRequired: needReboot });
+            } else {
+              throw new Error(`DISM exited with code ${res.code}`);
+            }
+            continue;
+          }
+
+          const url = resolvePackageUrl(pkg, payload.javaDistribution);
+          const targetDir = payload.mode === 'offline' ? payload.settings.offlineDirectory : cacheDir;
+          const targetFile = path.join(targetDir, path.basename(pkg.fileName));
+
+          let sha256 = '';
+          if (!fs.existsSync(targetFile)) {
+            const dl = await downloadWithResumeAndProgress(url, targetFile, id);
+            sha256 = dl.sha256;
+          } else {
+            sendInstallEvent({ packageId: id, state: 'verifying', progress: 50, stageLabel: 'Using cached installer' });
+            sha256 = await computeSha256(targetFile);
+          }
+
+          sendInstallEvent({ packageId: id, state: 'verifying', progress: 70, stageLabel: 'Checking integrity & signature', message: `SHA-256: ${sha256}`, logLevel: 'info' });
+
+          if (payload.settings.requireAuthenticode) {
+            const sig = await verifyAuthenticodeSignature(targetFile);
+            if (!sig.valid) {
+              throw new Error(`Digital signature verification failed (${sig.status}). Execution blocked.`);
+            }
+          }
+
+          sendInstallEvent({ packageId: id, state: 'installing', progress: 85, stageLabel: 'Running silent installer...' });
+          const args = payload.mode === 'repair' && pkg.repairArgs ? pkg.repairArgs : pkg.silentArgs;
+          const installRes =
+            pkg.installType === 'msi'
+              ? await execFileAsync('msiexec.exe', ['/i', targetFile, ...args], 300000)
+              : await execFileAsync(targetFile, args, 300000);
+
+          const okCodes = pkg.expectedExitCodes ?? [0, 3010];
+          const needReboot = installRes.code === 3010 || installRes.code === 1641;
+          if (!okCodes.includes(installRes.code) && !needReboot) {
+            throw new Error(`Installer exited with code ${installRes.code}`);
+          }
+
+          installed += 1;
+          if (needReboot) rebootRequired += 1;
+          sendInstallEvent({
+            packageId: id,
+            state: needReboot ? 'reboot_required' : 'completed',
+            progress: 100,
+            stageLabel: needReboot ? 'Installed (Reboot Required)' : 'Completed',
+            exitCode: installRes.code,
+            rebootRequired: needReboot,
+            message: `Installed successfully (exit ${installRes.code})`,
+            logLevel: needReboot ? 'warn' : 'success',
+          });
+          items.push({ packageId: id, name: pkg.name, version: pkg.version, architecture: pkg.architecture, outcome: 'Installed', detail: `Exit ${installRes.code}`, rebootRequired: needReboot });
+        } catch (err) {
+          failed += 1;
+          const msg = err instanceof Error ? err.message : 'Unknown error';
+          sendInstallEvent({ packageId: id, state: 'failed', progress: 0, stageLabel: 'Failed', message: msg, logLevel: 'error' });
+          items.push({ packageId: id, name: pkg.name, version: pkg.version, architecture: pkg.architecture, outcome: 'Failed', detail: msg });
+        }
+      }
+
+      const report: InstallReport = {
+        generatedAt: new Date().toISOString(),
+        system,
+        mode: payload.mode,
+        summary: { installed, alreadyInstalled: 0, updated: 0, failed, skipped, rebootRequired },
+        items,
+      };
+      return { ok: failed === 0, report };
+    }
+  );
+
+  ipcMain.handle(
+    'rjsp:download-offline',
+    async (_e, payload: { packageIds: string[]; directory: string; javaDistribution: JavaDistribution }) => {
+      try {
+        fs.mkdirSync(payload.directory, { recursive: true });
+        const entries: OfflineManifestEntry[] = [];
+        for (const id of payload.packageIds) {
+          const pkg = RUNTIME_PACKAGES.find((p) => p.id === id);
+          if (!pkg || pkg.installType === 'dism' || pkg.installType === 'check_only' || pkg.installType === 'retired') continue;
+          const url = resolvePackageUrl(pkg, payload.javaDistribution);
+          const target = path.join(payload.directory, path.basename(pkg.fileName));
+          const dl = await downloadWithResumeAndProgress(url, target, id);
+          entries.push({
+            packageId: pkg.id,
+            name: pkg.name,
+            version: pkg.version,
+            architecture: pkg.architecture,
+            fileName: path.basename(target),
+            sizeBytes: dl.sizeBytes,
+            sha256: dl.sha256,
+            officialUrl: url,
+            silentArgs: pkg.silentArgs,
+            installType: pkg.installType,
+            verified: true,
+            downloadedAt: new Date().toISOString(),
+          });
+        }
+        const manifest: OfflineManifest = {
+          schemaVersion: 1,
+          appName: 'RJSP AIO',
+          appVersion: '1.0.2',
+          createdAt: new Date().toISOString(),
+          directory: payload.directory,
+          packages: entries,
+        };
+        fs.writeFileSync(path.join(payload.directory, 'offline-manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
+        return { ok: true, manifest };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : 'Download error' };
+      }
+    }
+  );
+
+  ipcMain.handle('rjsp:verify-offline', async (_e, directory: string) => {
+    const manifestPath = path.join(directory, 'offline-manifest.json');
+    if (!fs.existsSync(manifestPath)) {
+      return { ok: false, missing: [], corrupted: [], error: 'offline-manifest.json not found.' };
+    }
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as OfflineManifest;
+    const missing: string[] = [];
+    const corrupted: string[] = [];
+    for (const entry of manifest.packages) {
+      const target = path.join(directory, path.basename(entry.fileName));
+      if (!fs.existsSync(target)) {
+        missing.push(entry.packageId);
+        entry.verified = false;
+      } else {
+        const hash = await computeSha256(target);
+        if (hash.toLowerCase() !== entry.sha256.toLowerCase()) {
+          corrupted.push(entry.packageId);
+          entry.verified = false;
+        } else {
+          entry.verified = true;
+        }
+      }
+    }
+    return { ok: missing.length === 0 && corrupted.length === 0, manifest, missing, corrupted };
+  });
+
+  ipcMain.handle(
+    'rjsp:save-text-file',
+    async (_e, payload: { defaultName: string; content: string; filters: Array<{ name: string; extensions: string[] }> }) => {
+      if (!mainWindow) return { ok: false };
+      const res = await dialog.showSaveDialog(mainWindow, {
+        defaultPath: payload.defaultName,
+        filters: payload.filters,
+      });
+      if (res.canceled || !res.filePath) return { ok: false };
+      fs.writeFileSync(res.filePath, payload.content, 'utf8');
+      return { ok: true, path: res.filePath };
+    }
+  );
+
+  ipcMain.handle('rjsp:open-path', async (_e, targetPath: string) => {
+    await shell.openPath(targetPath);
+  });
+}
+
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.setAppUserModelId(APP_ID);
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+  app.whenReady().then(() => {
+    registerIpc();
+    createWindow();
+  });
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') app.quit();
+  });
+}

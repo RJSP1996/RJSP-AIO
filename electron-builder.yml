@@ -1,0 +1,53 @@
+appId: "com.rjsp.aio"
+productName: "RJSP AIO"
+copyright: "Made by: RJSP (Rodney Jan S. Parian)"
+
+directories:
+  output: release
+  buildResources: build
+
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - build/icon.ico
+  - build/icon.png
+  - build/icons/**/*
+  - scripts/scan-system.ps1
+  - package.json
+  - "!node_modules/**/*"
+
+extraMetadata:
+  main: dist-electron/electron/main.cjs
+  author: "RJSP (Rodney Jan S. Parian)"
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+        - arm64
+    - target: portable
+      arch:
+        - x64
+        - arm64
+  icon: build/icon.ico
+  requestedExecutionLevel: asInvoker
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: "RJSP AIO"
+  artifactName: "RJSP-AIO-Setup-${version}-${arch}.${ext}"
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico
+  include: build/installer.nsh
+  deleteAppDataOnUninstall: false
+  runAfterFinish: true
+
+portable:
+  artifactName: "RJSP-AIO-Portable-${version}-${arch}.${ext}"
+  requestExecutionLevel: user
