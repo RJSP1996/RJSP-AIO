@@ -29,6 +29,7 @@ export function AppIcon({ size = 24, className = '', alt = 'RJSP AIO icon' }: Ap
       width={size}
       height={size}
       referrerPolicy="no-referrer"
+      decoding="async"
       onError={() => setFailed(true)}
       className={`shrink-0 object-contain select-none ${className}`}
       style={{ width: size, height: size }}

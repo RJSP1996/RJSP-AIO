@@ -7,7 +7,7 @@ import {
   RefreshCw,
   AlertCircle,
 } from 'lucide-react';
-import { RUNTIME_PACKAGES } from '../shared/catalog';
+import { ALL_CATALOG_PACKAGES } from '../shared/catalog';
 import { formatBytes } from '../shared/rules';
 import type { OfflineManifest } from '../shared/types';
 
@@ -36,7 +36,7 @@ export function OfflineView({
   onRemovePackage,
   onSelectNativeDir,
 }: OfflineViewProps) {
-  const downloadableSelected = RUNTIME_PACKAGES.filter(
+  const downloadableSelected = ALL_CATALOG_PACKAGES.filter(
     (p) =>
       selectedIds.has(p.id) &&
       p.installType !== 'dism' &&

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { RUNTIME_PACKAGES } from './catalog';
+import { ALL_CATALOG_PACKAGES, RUNTIME_PACKAGES, SOFTWARE_PACKAGES } from './catalog';
 import {
   buildInstallQueue,
   escapeHtml,
@@ -45,7 +45,7 @@ const defaultSettings: AppSettings = {
 };
 
 test('all catalog URLs use official HTTPS vendor domains', () => {
-  for (const pkg of RUNTIME_PACKAGES) {
+  for (const pkg of ALL_CATALOG_PACKAGES) {
     assert.equal(
       isOfficialHttpsUrl(pkg.officialUrl),
       true,
@@ -146,4 +146,63 @@ test('PowerShell script generator includes restore point, authenticode check, an
   assert.ok(script.includes('Checkpoint-Computer'));
   assert.ok(script.includes('Get-AuthenticodeSignature'));
   assert.ok(script.includes(pkg.officialUrl));
+});
+
+test('softwares catalog is excluded from express/full runtime modes but supports custom offline queuing and .img PowerShell mounting', () => {
+  const express = buildInstallQueue({ mode: 'express', selectedIds: [], system: baseWinX64, detectionMap: {} });
+  const full = buildInstallQueue({ mode: 'full', selectedIds: [], system: baseWinX64, detectionMap: {} });
+  assert.ok(!express.queue.some((p) => p.category === 'softwares'));
+  assert.ok(!full.queue.some((p) => p.category === 'softwares'));
+
+  const m365 = SOFTWARE_PACKAGES.find((p) => p.id === 'm365-proplus-offline')!;
+  const custom = buildInstallQueue({
+    mode: 'custom',
+    selectedIds: [m365.id, 'sw-7zip-x64'],
+    system: baseWinX64,
+    detectionMap: {},
+  });
+  assert.equal(custom.queue.length, 2);
+
+  const script = generatePowerShellScript({
+    packages: custom.queue,
+    javaDistribution: 'temurin',
+    settings: defaultSettings,
+    mode: 'custom',
+  });
+  assert.ok(script.includes('Mount-DiskImage'));
+  assert.ok(script.includes('Dismount-DiskImage'));
+  assert.ok(script.includes(m365.officialUrl));
+});
+
+test('MSIX software packages generate Add-AppxPackage install command and skip pre-check signature rejection', () => {
+  const teams = SOFTWARE_PACKAGES.find((p) => p.id === 'sw-teams-x64')!;
+  const script = generatePowerShellScript({
+    packages: [teams],
+    javaDistribution: 'temurin',
+    settings: defaultSettings,
+    mode: 'custom',
+  });
+  assert.ok(script.includes('Add-AppxPackage -Path $Target'));
+  assert.ok(script.includes("-notlike '*.msix'"));
+  assert.ok(script.includes(teams.officialUrl));
+});
+
+test('Display Drivers tab includes AMD, Intel, and NVIDIA packages with safe referer and check_only handling', () => {
+  const amd = SOFTWARE_PACKAGES.find((p) => p.id === 'drv-amd-adrenalin-26121')!;
+  const intelPage = SOFTWARE_PACKAGES.find((p) => p.id === 'drv-intel-arc-irisxe')!;
+  const nvidia = SOFTWARE_PACKAGES.find((p) => p.id === 'drv-nvidia-grd-62147')!;
+  assert.equal(amd.softwareGroup, 'drivers');
+  assert.equal(intelPage.softwareGroup, 'drivers');
+  assert.equal(nvidia.softwareGroup, 'drivers');
+
+  const script = generatePowerShellScript({
+    packages: [amd, intelPage, nvidia],
+    javaDistribution: 'temurin',
+    settings: defaultSettings,
+    mode: 'custom',
+  });
+  assert.ok(script.includes("-Headers @{ Referer = 'https://www.amd.com/' }"));
+  assert.ok(script.includes(nvidia.officialUrl));
+  assert.ok(script.includes('interactive vendor download page'));
+  assert.ok(!script.includes(`-Uri '${intelPage.officialUrl}'`));
 });

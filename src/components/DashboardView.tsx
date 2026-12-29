@@ -55,7 +55,7 @@ export function DashboardView({
   onRequestAdmin,
   selectedCount,
 }: DashboardViewProps) {
-  const isNative = system?.executionEnv === 'windows-native';
+  const isNative = Boolean(window.rjspNative?.isNative) || system?.executionEnv === 'windows-native';
 
   const getCategoryStats = (categoryId: RuntimeCategoryId) => {
     const pkgs = RUNTIME_PACKAGES.filter(

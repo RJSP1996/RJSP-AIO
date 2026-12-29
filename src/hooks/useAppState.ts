@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { RUNTIME_PACKAGES } from '../shared/catalog';
+import { ALL_CATALOG_PACKAGES, RUNTIME_PACKAGES } from '../shared/catalog';
 import {
   buildInstallQueue,
   generatePowerShellScript,
@@ -190,23 +190,25 @@ export function useAppState() {
   useEffect(() => {
     if (!window.rjspNative) return;
     return window.rjspNative.onInstallEvent((evt) => {
-      setQueue((prev) =>
-        prev.map((item) =>
-          item.packageId === evt.packageId
-            ? {
-                ...item,
-                state: evt.state,
-                progress: evt.progress,
-                stageLabel: evt.stageLabel,
-                downloadBytes: evt.downloadBytes ?? item.downloadBytes,
-                totalBytes: evt.totalBytes ?? item.totalBytes,
-                exitCode: evt.exitCode ?? item.exitCode,
-                message: evt.message ?? item.message,
-                rebootRequired: evt.rebootRequired ?? item.rebootRequired,
-              }
-            : item
-        )
-      );
+      setQueue((prev) => {
+        const idx = prev.findIndex((item) => item.packageId === evt.packageId);
+        if (idx === -1) return prev;
+        const curr = prev[idx];
+        const nextItem = {
+          ...curr,
+          state: evt.state,
+          progress: evt.progress,
+          stageLabel: evt.stageLabel,
+          downloadBytes: evt.downloadBytes ?? curr.downloadBytes,
+          totalBytes: evt.totalBytes ?? curr.totalBytes,
+          exitCode: evt.exitCode ?? curr.exitCode,
+          message: evt.message ?? curr.message,
+          rebootRequired: evt.rebootRequired ?? curr.rebootRequired,
+        };
+        const copy = prev.slice();
+        copy[idx] = nextItem;
+        return copy;
+      });
       if (evt.message) {
         addLog(evt.logLevel ?? 'info', `[${evt.packageId}] ${evt.message}`, evt.packageId);
       }
@@ -230,6 +232,17 @@ export function useAppState() {
         if (pkg.installType === 'check_only' || pkg.installType === 'retired') continue;
         if (select) next.add(pkg.id);
         else next.delete(pkg.id);
+      }
+      return next;
+    });
+  }, []);
+
+  const setIdsSelection = useCallback((ids: string[], select: boolean) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) {
+        if (select) next.add(id);
+        else next.delete(id);
       }
       return next;
     });
@@ -427,7 +440,7 @@ export function useAppState() {
           if (res.ok) {
             const count = packageIds.length;
             const names = packageIds
-              .map((id) => RUNTIME_PACKAGES.find((p) => p.id === id)?.name || id)
+              .map((id) => ALL_CATALOG_PACKAGES.find((p) => p.id === id)?.name || id)
               .slice(0, 2)
               .join(', ') + (count > 2 ? ` and ${count - 2} more` : '');
             addLog('success', `Offline staging complete for ${names}.`);
@@ -594,7 +607,9 @@ export function useAppState() {
       ms_extra: 0,
       game_extra: 0,
     };
-    for (const pkg of RUNTIME_PACKAGES) counts[pkg.category] += 1;
+    for (const pkg of RUNTIME_PACKAGES) {
+      if (pkg.category !== 'softwares') counts[pkg.category] += 1;
+    }
     return counts;
   }, []);
 
@@ -615,6 +630,9 @@ export function useAppState() {
     return { installed, missing, updates, incompatible, total: installed + missing + updates + incompatible };
   }, [system, detections]);
 
+  const clearLogs = useCallback(() => setLogs([]), []);
+  const dismissToast = useCallback(() => setToastMessage(null), []);
+
   return {
     settings,
     updateSettings,
@@ -624,6 +642,7 @@ export function useAppState() {
     selectedIds,
     togglePackageSelection,
     setCategorySelection,
+    setIdsSelection,
     activeMode,
     queue,
     skippedNotes,
@@ -634,7 +653,7 @@ export function useAppState() {
     skipQueueItem,
     logs,
     addLog,
-    clearLogs: () => setLogs([]),
+    clearLogs,
     probeResults,
     probing,
     verifyOfficialUrls,
@@ -644,7 +663,7 @@ export function useAppState() {
     stagingPackageIds,
     stagedPackageIds,
     toastMessage,
-    dismissToast: () => setToastMessage(null),
+    dismissToast,
     stageOfflinePackages,
     verifyOfflineCollection,
     removeOfflinePackage,

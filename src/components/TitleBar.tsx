@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import { Minus, Square, Copy, X, Menu } from 'lucide-react';
 import { AppIcon } from './AppIcon';
 
@@ -8,7 +8,7 @@ interface TitleBarProps {
   onWindowActionFeedback: (msg: string) => void;
 }
 
-export function TitleBar({
+export const TitleBar = memo(function TitleBar({
   executionEnv,
   onToggleMobileNav,
   onWindowActionFeedback,
@@ -130,4 +130,4 @@ export function TitleBar({
       </div>
     </header>
   );
-}
+});

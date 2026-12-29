@@ -36,7 +36,8 @@ function Add-Det([string]$id, [string]$status, [string]$ver = "", [string]$detai
 # --- Visual C++ Redistributables ---
 $uninstallKeys = @(
   "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*",
-  "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*"
+  "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*",
+  "HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*"
 )
 $apps = Get-ItemProperty $uninstallKeys 2>$null
 
@@ -126,6 +127,116 @@ if ($gpuVendor -eq "nvidia") {
   if ($px) { Add-Det "game-physx" "Installed" $px.DisplayVersion } else { Add-Det "game-physx" "Not Installed" }
 } else {
   Add-Det "game-physx" "Not Compatible" "" "Non-NVIDIA GPU detected"
+}
+
+# --- Softwares (Microsoft 365 & Daily-Use Applications) ---
+function Check-Software([string]$id, [string]$pattern) {
+  $m = $apps | Where-Object { $_.DisplayName -match $pattern } | Select-Object -First 1
+  if ($m) { Add-Det $id "Installed" $m.DisplayVersion $m.DisplayName }
+  else { Add-Det $id "Not Installed" }
+}
+
+$m365C2R = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Office\ClickToRun\Configuration" 2>$null
+if ($m365C2R -and $m365C2R.VersionToReport) {
+  $pids = [string]$m365C2R.ProductReleaseIds
+  if ($pids -match "O365ProPlus") { Add-Det "m365-proplus-offline" "Installed" $m365C2R.VersionToReport $pids }
+  else { Add-Det "m365-proplus-offline" "Not Installed" }
+  if ($pids -match "O365HomePrem") { Add-Det "m365-homeprem-offline" "Installed" $m365C2R.VersionToReport $pids }
+  else { Add-Det "m365-homeprem-offline" "Not Installed" }
+} else {
+  Add-Det "m365-proplus-offline" "Not Installed"
+  Add-Det "m365-homeprem-offline" "Not Installed"
+}
+
+Check-Software "sw-chrome-x64" "^Google Chrome$"
+Check-Software "sw-firefox-x64" "^Mozilla Firefox(?!.*ESR)"
+Check-Software "sw-firefox-esr-x64" "^Mozilla Firefox.*ESR"
+Check-Software "sw-edge-enterprise-x64" "^Microsoft Edge$"
+Check-Software "sw-brave-x64" "^Brave"
+Check-Software "sw-vivaldi-x64" "^Vivaldi"
+Check-Software "sw-7zip-x64" "^7-Zip "
+Check-Software "sw-winrar-x64" "^WinRAR"
+Check-Software "sw-sumatrapdf-x64" "^SumatraPDF"
+Check-Software "sw-everything-x64" "^Everything "
+Check-Software "sw-powertoys-x64" "PowerToys"
+Check-Software "sw-adobe-reader-x64" "^Adobe Acrobat Reader|^Adobe Reader"
+Check-Software "sw-pdf24-x64" "^PDF24 Creator"
+Check-Software "sw-peazip-x64" "^PeaZip"
+Check-Software "sw-keepassxc-x64" "^KeePassXC"
+Check-Software "sw-sharex-x64" "^ShareX"
+Check-Software "sw-greenshot-x64" "^Greenshot"
+Check-Software "sw-wiztree-x64" "^WizTree"
+Add-Det "sw-rufus-x64" "Not Installed" "" "Standalone portable executable"
+Check-Software "sw-autohotkey-x64" "^AutoHotkey"
+Check-Software "sw-localsend-x64" "^LocalSend"
+Check-Software "sw-qbittorrent-x64" "^qBittorrent"
+Check-Software "sw-thunderbird-x64" "^Mozilla Thunderbird"
+Check-Software "sw-vlc-x64" "^VLC media player"
+Check-Software "sw-zoom-x64" "^Zoom"
+$msTeams = Get-AppxPackage -Name "MSTeams" 2>$null | Select-Object -First 1
+if ($msTeams) { Add-Det "sw-teams-x64" "Installed" $msTeams.Version $msTeams.PackageFullName } else { Add-Det "sw-teams-x64" "Not Installed" }
+Check-Software "sw-discord-x64" "^Discord"
+Check-Software "sw-telegram-x64" "^Telegram Desktop"
+Check-Software "sw-spotify-x64" "^Spotify"
+Check-Software "sw-obs-x64" "^OBS Studio"
+Check-Software "sw-audacity-x64" "^Audacity"
+Check-Software "sw-handbrake-x64" "^HandBrake"
+Check-Software "sw-mpchc-x64" "^MPC-HC"
+Check-Software "sw-blender-x64" "^Blender"
+Check-Software "sw-notepadpp-x64" "^Notepad\+\+"
+Check-Software "sw-vscode-x64" "^Microsoft Visual Studio Code"
+Check-Software "sw-git-x64" "^Git$"
+Check-Software "sw-sublime-x64" "^Sublime Text"
+Check-Software "sw-vscodium-x64" "^VSCodium"
+Check-Software "sw-nodejs-lts-x64" "^Node\.js"
+Check-Software "sw-python-313-x64" "^Python 3\.13"
+Check-Software "sw-python-314-x64" "^Python 3\.14"
+Check-Software "sw-go-x64" "^Go Programming Language"
+Check-Software "sw-cmake-x64" "^CMake"
+Check-Software "sw-innosetup-x64" "^Inno Setup"
+Check-Software "sw-vs2022-buildtools" "Visual Studio Build Tools 2022"
+Check-Software "sw-vs2022-community" "Visual Studio Community 2022"
+Check-Software "sw-github-desktop-x64" "^GitHub Desktop"
+Check-Software "sw-dbeaver-x64" "^DBeaver"
+Check-Software "sw-sqlite-browser-x64" "^DB Browser for SQLite"
+Check-Software "sw-postman-x64" "^Postman"
+Check-Software "sw-docker-desktop-x64" "^Docker Desktop"
+Check-Software "sw-arduino-ide-x64" "^Arduino IDE"
+Check-Software "sw-intellij-idea-x64" "IntelliJ IDEA"
+Check-Software "sw-pycharm-x64" "PyCharm"
+
+if (Test-Path "$env:USERPROFILE\.cargo\bin\rustc.exe") { Add-Det "sw-rustup-x64" "Installed" "rustup" } else { Add-Det "sw-rustup-x64" "Not Installed" }
+if (Test-Path "C:\msys64\msys2.exe") { Add-Det "sw-msys2-x64" "Installed" "MSYS2" } else { Add-Det "sw-msys2-x64" "Not Installed" }
+
+# --- Display Drivers (AMD, Intel, NVIDIA) ---
+$gpuDriverVer = if ($gpu -and $gpu.DriverVersion) { [string]$gpu.DriverVersion } else { "" }
+if ($gpuVendor -eq "amd") {
+  Add-Det "drv-amd-adrenalin-26121" "Installed" $gpuDriverVer $gpuName
+  Add-Det "drv-amd-adrenalin-26121-combined" "Installed" $gpuDriverVer $gpuName
+  Add-Det "drv-amd-vega-polaris-2611" "Installed" $gpuDriverVer $gpuName
+} else {
+  Add-Det "drv-amd-adrenalin-26121" "Not Compatible" "" "Non-AMD GPU detected"
+  Add-Det "drv-amd-adrenalin-26121-combined" "Not Compatible" "" "Non-AMD GPU detected"
+  Add-Det "drv-amd-vega-polaris-2611" "Not Compatible" "" "Non-AMD GPU detected"
+}
+if ($gpuVendor -eq "intel") {
+  Add-Det "drv-intel-arc-irisxe" "Installed" $gpuDriverVer $gpuName
+  Add-Det "drv-intel-11-14gen" "Installed" $gpuDriverVer $gpuName
+  Add-Det "drv-intel-7-10gen" "Installed" $gpuDriverVer $gpuName
+} else {
+  Add-Det "drv-intel-arc-irisxe" "Not Compatible" "" "Non-Intel GPU detected"
+  Add-Det "drv-intel-11-14gen" "Not Compatible" "" "Non-Intel GPU detected"
+  Add-Det "drv-intel-7-10gen" "Not Compatible" "" "Non-Intel GPU detected"
+}
+Check-Software "drv-intel-dsa" "^Intel Driver & Support Assistant"
+if ($gpuVendor -eq "nvidia") {
+  Add-Det "drv-nvidia-grd-62147" "Installed" $gpuDriverVer $gpuName
+  Add-Det "drv-nvidia-studio-62147" "Installed" $gpuDriverVer $gpuName
+  Add-Det "drv-nvidia-legacy-58278" "Installed" $gpuDriverVer $gpuName
+} else {
+  Add-Det "drv-nvidia-grd-62147" "Not Compatible" "" "Non-NVIDIA GPU detected"
+  Add-Det "drv-nvidia-studio-62147" "Not Compatible" "" "Non-NVIDIA GPU detected"
+  Add-Det "drv-nvidia-legacy-58278" "Not Compatible" "" "Non-NVIDIA GPU detected"
 }
 
 $result = [pscustomobject]@{

@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type Request, type Response } from 'express';
-import { RUNTIME_PACKAGES, resolvePackageUrl } from './src/shared/catalog.ts';
+import { ALL_CATALOG_PACKAGES, RUNTIME_PACKAGES, resolvePackageUrl } from './src/shared/catalog.ts';
 import {
   buildInstallQueue,
   generatePowerShellScript,
@@ -24,6 +24,14 @@ import type {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = __dirname;
+const APP_VERSION: string = (() => {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.resolve(ROOT_DIR, 'package.json'), 'utf8')) as { version?: string };
+    return pkg.version || '1.0.7';
+  } catch {
+    return '1.0.7';
+  }
+})();
 const OFFLINE_BASE_DIR = path.resolve(ROOT_DIR, 'offline-cache');
 const MANIFEST_PATH = path.resolve(OFFLINE_BASE_DIR, 'offline-manifest.json');
 const PORT = Number(process.env.PORT || 3000);
@@ -90,7 +98,7 @@ function readManifest(): OfflineManifest {
   return {
     schemaVersion: 1,
     appName: 'RJSP AIO',
-    appVersion: '1.0.3',
+    appVersion: APP_VERSION,
     createdAt: new Date().toISOString(),
     directory: OFFLINE_BASE_DIR,
     packages: [],
@@ -112,6 +120,21 @@ async function computeFileSha256(filePath: string): Promise<string> {
   });
 }
 
+function getVendorHeaders(url: string): Record<string, string> {
+  const headers: Record<string, string> = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 RJSP-AIO/1.0',
+    'Accept': '*/*',
+  };
+  try {
+    if (new URL(url).hostname === 'drivers.amd.com') {
+      headers.Referer = 'https://www.amd.com/';
+    }
+  } catch {
+    // Ignore malformed URL; isOfficialHttpsUrl validates below
+  }
+  return headers;
+}
+
 async function fetchOfficialHead(url: string): Promise<UrlProbeResult & { internalUrl: string }> {
   const checkedAt = new Date().toISOString();
   if (!isOfficialHttpsUrl(url)) {
@@ -131,19 +154,22 @@ async function fetchOfficialHead(url: string): Promise<UrlProbeResult & { intern
       method: 'HEAD',
       redirect: 'follow',
       signal: ctrl.signal,
-      headers: { 'User-Agent': 'RJSP-AIO/1.0' },
+      headers: getVendorHeaders(url),
     });
     clearTimeout(timer);
     const len = res.headers.get('content-length');
+    const finalUrl = res.url || url;
+    const isBlockedRedirect = finalUrl.includes('Download-Incomplete');
     return {
       packageId: '',
       url,
-      internalUrl: res.url || url,
-      reachable: res.ok || res.status === 405 || res.status === 403,
+      internalUrl: finalUrl,
+      reachable: !isBlockedRedirect && (res.ok || res.status === 405 || res.status === 403),
       statusCode: res.status,
-      finalUrl: res.url,
+      finalUrl,
       contentLength: len ? Number.parseInt(len, 10) : undefined,
       contentType: res.headers.get('content-type') ?? undefined,
+      error: isBlockedRedirect ? 'Vendor CDN rejected redirect (missing referer).' : undefined,
       checkedAt,
     };
   } catch (err) {
@@ -176,7 +202,7 @@ function parseMode(input: unknown): InstallMode {
 }
 
 const BUILD_KIT_DIR = path.resolve(ROOT_DIR, 'dist-kit');
-const BUILD_KIT_ZIP_NAME = 'RJSP-AIO-BuildKit-1.0.3.zip';
+const BUILD_KIT_ZIP_NAME = `RJSP-AIO-BuildKit-${APP_VERSION}.zip`;
 const BUILD_KIT_ZIP_PATH = path.resolve(BUILD_KIT_DIR, BUILD_KIT_ZIP_NAME);
 
 const BUILD_KIT_PATHS: Array<{ path: string; role: string }> = [
@@ -249,7 +275,7 @@ async function createApp() {
     const ids = rawIds.filter((id: unknown): id is string => typeof id === 'string').slice(0, 40);
 
     const targets = ids.length > 0
-      ? RUNTIME_PACKAGES.filter((p) => ids.includes(p.id))
+      ? ALL_CATALOG_PACKAGES.filter((p) => ids.includes(p.id))
       : RUNTIME_PACKAGES.filter((p) => p.recommendedExpress);
 
     const results: UrlProbeResult[] = [];
@@ -305,7 +331,7 @@ async function createApp() {
     const errors: Array<{ packageId: string; error: string }> = [];
 
     for (const id of ids) {
-      const pkg = RUNTIME_PACKAGES.find((p) => p.id === id);
+      const pkg = ALL_CATALOG_PACKAGES.find((p) => p.id === id);
       if (!pkg) {
         errors.push({ packageId: id, error: 'Unknown package ID.' });
         continue;
@@ -333,7 +359,7 @@ async function createApp() {
           method: 'GET',
           redirect: 'follow',
           signal: ctrl.signal,
-          headers: { 'User-Agent': 'RJSP-AIO/1.0' },
+          headers: getVendorHeaders(url),
         });
         clearTimeout(timer);
         if (!response.ok || !response.body) {
@@ -355,7 +381,9 @@ async function createApp() {
               throw new Error('File exceeds 120 MB preview staging limit; download directly via the Windows app.');
             }
             hash.update(value);
-            out.write(value);
+            if (!out.write(value)) {
+              await new Promise<void>((resolve) => out.once('drain', resolve));
+            }
           }
           await new Promise<void>((resolve, reject) => {
             out.end((err?: Error | null) => (err ? reject(err) : resolve()));
@@ -551,7 +579,16 @@ async function createApp() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(ROOT_DIR, 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        maxAge: '1d',
+        setHeaders(res, filePath) {
+          if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        },
+      })
+    );
     app.get('*', (_req: Request, res: Response) => {
       res.sendFile(path.resolve(distDir, 'index.html'));
     });

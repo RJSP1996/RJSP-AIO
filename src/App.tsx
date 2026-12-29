@@ -1,17 +1,40 @@
-import { useState } from 'react';
-import { CheckCircle2, AlertCircle, Info, X } from 'lucide-react';
+import { Suspense, lazy, useCallback, useState } from 'react';
+import { CheckCircle2, AlertCircle, Info, Loader2, X } from 'lucide-react';
 import { TitleBar } from './components/TitleBar';
 import { Sidebar } from './components/Sidebar';
 import { DashboardView } from './components/DashboardView';
-import { CategoryView } from './components/CategoryView';
-import { QueueView } from './components/QueueView';
-import { OfflineView } from './components/OfflineView';
-import { ReportsView } from './components/ReportsView';
-import { SettingsView } from './components/SettingsView';
 import { LogPanel } from './components/LogPanel';
 import { ConfirmModal } from './components/ConfirmModal';
 import { useAppState } from './hooks/useAppState';
 import type { InstallMode, NavSection, RuntimeCategoryId } from './shared/types';
+
+const CategoryView = lazy(() =>
+  import('./components/CategoryView').then((m) => ({ default: m.CategoryView }))
+);
+const SoftwaresView = lazy(() =>
+  import('./components/SoftwaresView').then((m) => ({ default: m.SoftwaresView }))
+);
+const QueueView = lazy(() =>
+  import('./components/QueueView').then((m) => ({ default: m.QueueView }))
+);
+const OfflineView = lazy(() =>
+  import('./components/OfflineView').then((m) => ({ default: m.OfflineView }))
+);
+const ReportsView = lazy(() =>
+  import('./components/ReportsView').then((m) => ({ default: m.ReportsView }))
+);
+const SettingsView = lazy(() =>
+  import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
+);
+
+function ViewFallback() {
+  return (
+    <div className="flex items-center justify-center py-20 text-xs text-[#8b95a5] gap-2">
+      <Loader2 size={15} className="animate-spin text-[var(--accent)]" />
+      <span>Loading view...</span>
+    </div>
+  );
+}
 
 const CATEGORY_IDS: ReadonlySet<string> = new Set([
   'vcpp',
@@ -30,25 +53,31 @@ export default function App() {
   const [logExpanded, setLogExpanded] = useState(false);
   const [noticeModal, setNoticeModal] = useState<{ title: string; description: string } | null>(null);
 
-  const isNative = Boolean(window.rjspNative?.isNative);
+  const isNative = Boolean(window.rjspNative?.isNative) || state.system?.executionEnv === 'windows-native';
 
-  const handleStartMode = (mode: InstallMode) => {
-    if (mode === 'offline') {
-      setActiveSection('offline');
-      return;
-    }
-    state.planMode(mode);
-    setActiveSection('queue');
-    setLogExpanded(true);
-  };
+  const handleStartMode = useCallback(
+    (mode: InstallMode) => {
+      if (mode === 'offline') {
+        setActiveSection('offline');
+        return;
+      }
+      state.planMode(mode);
+      setActiveSection('queue');
+      setLogExpanded(true);
+    },
+    [state.planMode]
+  );
 
-  const handleQueueSelected = (ids: string[]) => {
-    state.planMode('custom', ids);
-    setActiveSection('queue');
-    setLogExpanded(true);
-  };
+  const handleQueueSelected = useCallback(
+    (ids: string[]) => {
+      state.planMode('custom', ids);
+      setActiveSection('queue');
+      setLogExpanded(true);
+    },
+    [state.planMode]
+  );
 
-  const handleRequestAdmin = async () => {
+  const handleRequestAdmin = useCallback(async () => {
     if (!window.rjspNative) return;
     const res = await window.rjspNative.requestAdminRelaunch();
     if (!res.ok) {
@@ -57,30 +86,36 @@ export default function App() {
         description: res.message,
       });
     }
-  };
+  }, []);
 
-  const handleSelectNativeDir = async () => {
+  const handleSelectNativeDir = useCallback(async () => {
     if (!window.rjspNative) return;
     const picked = await window.rjspNative.selectDirectory();
     if (picked) {
       state.updateSettings({ offlineDirectory: picked });
       state.addLog('info', `Offline directory set to ${picked}`);
     }
-  };
+  }, [state.updateSettings, state.addLog]);
 
-  const handleExecuteQueue = async () => {
+  const handleExecuteQueue = useCallback(async () => {
     if (!isNative) return;
     await state.executeNativeQueue(state.activeMode, state.queue.map((q) => q.packageId));
-  };
+  }, [isNative, state.executeNativeQueue, state.activeMode, state.queue]);
+
+  const toggleMobileNav = useCallback(() => setMobileNavOpen((v) => !v), []);
+  const closeMobileNav = useCallback(() => setMobileNavOpen(false), []);
+  const toggleLogExpand = useCallback(() => setLogExpanded((v) => !v), []);
+  const handleWindowFeedback = useCallback(
+    (msg: string) => setNoticeModal({ title: 'Native Window Control', description: msg }),
+    []
+  );
 
   return (
     <div className="h-screen w-screen flex flex-col overflow-hidden bg-[#16181c] text-[#f1f5f9]">
       <TitleBar
         executionEnv={state.system?.executionEnv ?? 'web-preview'}
-        onToggleMobileNav={() => setMobileNavOpen((v) => !v)}
-        onWindowActionFeedback={(msg) =>
-          setNoticeModal({ title: 'Native Window Control', description: msg })
-        }
+        onToggleMobileNav={toggleMobileNav}
+        onWindowActionFeedback={handleWindowFeedback}
       />
 
       <div className="flex-1 flex min-h-0 overflow-hidden">
@@ -91,7 +126,8 @@ export default function App() {
           queueCount={state.queue.length}
           categoryCounts={state.categoryCounts}
           mobileOpen={mobileNavOpen}
-          onCloseMobile={() => setMobileNavOpen(false)}
+          onCloseMobile={closeMobileNav}
+          isNative={isNative}
         />
 
         <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden relative">
@@ -131,7 +167,8 @@ export default function App() {
               />
             )}
 
-            {CATEGORY_IDS.has(activeSection) && (
+            <Suspense fallback={<ViewFallback />}>
+              {CATEGORY_IDS.has(activeSection) && (
               <CategoryView
                 categoryId={activeSection as RuntimeCategoryId}
                 system={state.system}
@@ -141,6 +178,25 @@ export default function App() {
                 onSelectCategoryAll={state.setCategorySelection}
                 javaDistribution={state.settings.javaDistribution}
                 onChangeJavaDistribution={(distro) => state.updateSettings({ javaDistribution: distro })}
+                probeResults={state.probeResults}
+                probing={state.probing}
+                onVerifyUrls={(ids) => void state.verifyOfficialUrls(ids)}
+                onStageOffline={(ids) => void state.stageOfflinePackages(ids)}
+                stagingOffline={state.stagingOffline}
+                stagingPackageIds={state.stagingPackageIds}
+                stagedPackageIds={state.stagedPackageIds}
+                onQueueSelected={handleQueueSelected}
+              />
+            )}
+
+            {activeSection === 'softwares' && (
+              <SoftwaresView
+                isNative={isNative}
+                system={state.system}
+                detections={state.detections}
+                selectedIds={state.selectedIds}
+                onToggleSelect={state.togglePackageSelection}
+                onSelectMany={state.setIdsSelection}
                 probeResults={state.probeResults}
                 probing={state.probing}
                 onVerifyUrls={(ids) => void state.verifyOfficialUrls(ids)}
@@ -189,7 +245,7 @@ export default function App() {
               />
             )}
 
-            {activeSection === 'reports' && (
+            {!isNative && activeSection === 'reports' && (
               <ReportsView
                 system={state.system}
                 lastReport={state.lastReport}
@@ -198,19 +254,20 @@ export default function App() {
               />
             )}
 
-            {activeSection === 'settings' && (
-              <SettingsView
-                settings={state.settings}
-                onUpdate={state.updateSettings}
-              />
-            )}
+              {activeSection === 'settings' && (
+                <SettingsView
+                  settings={state.settings}
+                  onUpdate={state.updateSettings}
+                />
+              )}
+            </Suspense>
           </main>
 
           <LogPanel
             logs={state.logs}
             onClear={state.clearLogs}
             expanded={logExpanded}
-            onToggleExpand={() => setLogExpanded((v) => !v)}
+            onToggleExpand={toggleLogExpand}
           />
         </div>
       </div>

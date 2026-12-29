@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { memo, useDeferredValue, useMemo, useState } from 'react';
 import {
   Search,
   CheckSquare,
@@ -49,7 +49,7 @@ interface CategoryViewProps {
   onQueueSelected: (ids: string[]) => void;
 }
 
-export function CategoryView({
+export const CategoryView = memo(function CategoryView({
   categoryId,
   system,
   detections,
@@ -69,6 +69,7 @@ export function CategoryView({
 }: CategoryViewProps) {
   const meta = getCategoryMeta(categoryId);
   const [search, setSearch] = useState('');
+  const deferredSearch = useDeferredValue(search);
   const [archFilter, setArchFilter] = useState<'all' | 'x86' | 'x64' | 'arm64' | 'any'>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | RuntimeStatus>('all');
   const [dotnetVariant, setDotnetVariant] = useState<'all' | DotNetVariant>('all');
@@ -79,7 +80,7 @@ export function CategoryView({
   );
 
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = deferredSearch.trim().toLowerCase();
     return categoryPackages.filter((pkg) => {
       if (archFilter !== 'all' && pkg.architecture !== archFilter) return false;
       if (categoryId === 'dotnet' && dotnetVariant !== 'all' && pkg.dotnetVariant !== dotnetVariant) {
@@ -95,7 +96,7 @@ export function CategoryView({
       }
       return true;
     });
-  }, [categoryPackages, archFilter, categoryId, dotnetVariant, statusFilter, system, detections, search]);
+  }, [categoryPackages, archFilter, categoryId, dotnetVariant, statusFilter, system, detections, deferredSearch]);
 
   const installableIds = useMemo(
     () =>
@@ -457,4 +458,4 @@ export function CategoryView({
       </div>
     </div>
   );
-}
+});

@@ -15,7 +15,7 @@ import {
   HardDriveDownload,
   Loader2,
 } from 'lucide-react';
-import { RUNTIME_PACKAGES } from '../shared/catalog';
+import { ALL_CATALOG_PACKAGES } from '../shared/catalog';
 import { estimateTotalSizeMB, formatBytes } from '../shared/rules';
 import type { InstallMode, QueueItem, QueueItemState, UrlProbeResult } from '../shared/types';
 import { triggerBrowserDownload } from '../hooks/useAppState';
@@ -83,7 +83,7 @@ export function QueueView({
   const overallPct = queue.length > 0 ? Math.round(((completedCount + skippedCount + failedCount) / queue.length) * 100) : 0;
 
   const pkgObjects = queue
-    .map((q) => RUNTIME_PACKAGES.find((p) => p.id === q.packageId))
+    .map((q) => ALL_CATALOG_PACKAGES.find((p) => p.id === q.packageId))
     .filter((p): p is NonNullable<typeof p> => Boolean(p));
   const estMB = estimateTotalSizeMB(pkgObjects);
 

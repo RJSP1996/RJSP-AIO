@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { RUNTIME_PACKAGES, resolvePackageUrl } from '../src/shared/catalog';
+import { ALL_CATALOG_PACKAGES, resolvePackageUrl } from '../src/shared/catalog';
 import { isOfficialHttpsUrl } from '../src/shared/rules';
 import type {
   AppSettings,
@@ -121,6 +121,7 @@ function sendInstallEvent(evt: NativeInstallEvent): void {
 function execFileAsync(cmd: string, args: string[], timeoutMs = 120000): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     const child = spawn(cmd, args, { shell: false, windowsHide: true });
+    const MAX_CAPTURE_BYTES = 2 * 1024 * 1024;
     let stdout = '';
     let stderr = '';
     const timer = setTimeout(() => {
@@ -133,10 +134,14 @@ function execFileAsync(cmd: string, args: string[], timeoutMs = 120000): Promise
     }, timeoutMs);
 
     child.stdout?.on('data', (chunk) => {
-      stdout += String(chunk);
+      if (stdout.length < MAX_CAPTURE_BYTES) {
+        stdout += String(chunk).slice(0, MAX_CAPTURE_BYTES - stdout.length);
+      }
     });
     child.stderr?.on('data', (chunk) => {
-      stderr += String(chunk);
+      if (stderr.length < MAX_CAPTURE_BYTES) {
+        stderr += String(chunk).slice(0, MAX_CAPTURE_BYTES - stderr.length);
+      }
     });
     child.on('error', (err) => {
       clearTimeout(timer);
@@ -209,7 +214,8 @@ async function computeSha256(filePath: string): Promise<string> {
 }
 
 async function verifyAuthenticodeSignature(filePath: string): Promise<{ valid: boolean; status: string }> {
-  if (process.platform !== 'win32' || filePath.toLowerCase().endsWith('.zip')) {
+  const lower = filePath.toLowerCase();
+  if (process.platform !== 'win32' || lower.endsWith('.zip') || lower.endsWith('.img') || lower.endsWith('.msix')) {
     return { valid: true, status: 'NotApplicable' };
   }
   const safePath = filePath.replaceAll("'", "''");
@@ -241,6 +247,13 @@ async function downloadWithResumeAndProgress(
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 RJSP-AIO/1.0',
         'Accept': '*/*',
       };
+      try {
+        if (new URL(url).hostname === 'drivers.amd.com') {
+          headers.Referer = 'https://www.amd.com/';
+        }
+      } catch {
+        // Validated above by isOfficialHttpsUrl
+      }
       if (existingSize > 0) headers.Range = `bytes=${existingSize}-`;
 
       const response = await fetch(url, { headers, redirect: 'follow' });
@@ -259,6 +272,8 @@ async function downloadWithResumeAndProgress(
 
       const out = fs.createWriteStream(partPath, { flags: isResume ? 'a' : 'w' });
       const reader = response.body.getReader();
+      let lastPct = -1;
+      let lastEmitAt = 0;
 
       while (true) {
         if (cancelRequested || skippedIds.has(packageId)) {
@@ -268,16 +283,23 @@ async function downloadWithResumeAndProgress(
         const { done, value } = await reader.read();
         if (done) break;
         downloaded += value.byteLength;
-        out.write(value);
+        if (!out.write(value)) {
+          await new Promise<void>((resolve) => out.once('drain', resolve));
+        }
         const pct = totalBytes > 0 ? Math.min(99, Math.round((downloaded / totalBytes) * 100)) : 50;
-        sendInstallEvent({
-          packageId,
-          state: 'downloading',
-          progress: pct,
-          stageLabel: `Downloading (${pct}%)`,
-          downloadBytes: downloaded,
-          totalBytes: totalBytes || undefined,
-        });
+        const now = Date.now();
+        if (pct !== lastPct || now - lastEmitAt >= 150) {
+          lastPct = pct;
+          lastEmitAt = now;
+          sendInstallEvent({
+            packageId,
+            state: 'downloading',
+            progress: pct,
+            stageLabel: `Downloading (${pct}%)`,
+            downloadBytes: downloaded,
+            totalBytes: totalBytes || undefined,
+          });
+        }
       }
 
       await new Promise<void>((resolve, reject) => {
@@ -323,14 +345,18 @@ function createWindow(): void {
     title: 'RJSP AIO',
     backgroundColor: '#16181c',
     icon: getIconPath(),
+    autoHideMenuBar: true,
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      spellcheck: false,
+      backgroundThrottling: true,
     },
   });
+  mainWindow.setMenu(null);
 
   if (state.isMaximized) {
     mainWindow.maximize();
@@ -466,7 +492,7 @@ function registerIpc(): void {
           skipped += 1;
           continue;
         }
-        const pkg = RUNTIME_PACKAGES.find((p) => p.id === id);
+        const pkg = ALL_CATALOG_PACKAGES.find((p) => p.id === id);
         if (!pkg) continue;
         if (skippedIds.has(id)) {
           sendInstallEvent({ packageId: id, state: 'skipped', progress: 0, stageLabel: 'Skipped' });
@@ -476,6 +502,12 @@ function registerIpc(): void {
         }
 
         try {
+          if (pkg.installType === 'check_only' || pkg.installType === 'retired') {
+            skipped += 1;
+            sendInstallEvent({ packageId: id, state: 'skipped', progress: 0, stageLabel: 'Open official vendor page', message: `${pkg.name} requires downloading from the official vendor page.`, logLevel: 'info' });
+            items.push({ packageId: id, name: pkg.name, version: pkg.version, architecture: pkg.architecture, outcome: 'Skipped', detail: 'Requires manual download from official vendor page' });
+            continue;
+          }
           if (pkg.installType === 'dism' && pkg.dismFeature) {
             sendInstallEvent({ packageId: id, state: 'installing', progress: 40, stageLabel: `Enabling ${pkg.dismFeature}...` });
             const res = await execFileAsync('dism.exe', ['/Online', '/Enable-Feature', `/FeatureName:${pkg.dismFeature}`, '/All', '/NoRestart'], 300000);
@@ -522,12 +554,51 @@ function registerIpc(): void {
             }
           }
 
-          sendInstallEvent({ packageId: id, state: 'installing', progress: 85, stageLabel: 'Running silent installer...' });
+          const isMsix = targetFile.toLowerCase().endsWith('.msix');
+          sendInstallEvent({
+            packageId: id,
+            state: 'installing',
+            progress: 85,
+            stageLabel:
+              pkg.installType === 'img'
+                ? 'Mounting & running offline image...'
+                : isMsix
+                ? 'Installing MSIX package...'
+                : 'Running silent installer...',
+          });
           const args = payload.mode === 'repair' && pkg.repairArgs ? pkg.repairArgs : pkg.silentArgs;
-          const installRes =
-            pkg.installType === 'msi'
-              ? await execFileAsync('msiexec.exe', ['/i', targetFile, ...args], 300000)
-              : await execFileAsync(targetFile, args, 300000);
+          let installRes: { code: number; stdout: string; stderr: string };
+          if (pkg.installType === 'img') {
+            const safeImg = targetFile.replaceAll("'", "''");
+            const sigBlock = payload.settings.requireAuthenticode
+              ? `if ((Get-AuthenticodeSignature -LiteralPath $SetupExe).Status -ne 'Valid') { throw "Setup.exe inside offline image failed signature check." };`
+              : '';
+            const psScript = [
+              `$ErrorActionPreference = 'Stop';`,
+              `$Mount = Mount-DiskImage -ImagePath '${safeImg}' -PassThru;`,
+              `try {`,
+              `  $Vol = $Mount | Get-Volume | Select-Object -First 1;`,
+              `  $DriveRoot = "$($Vol.DriveLetter):\\";`,
+              `  $SetupExe = Join-Path $DriveRoot 'setup.exe';`,
+              `  if (-not (Test-Path -LiteralPath $SetupExe)) { $SetupExe = Join-Path $DriveRoot 'Office\\Setup64.exe' };`,
+              `  if (-not (Test-Path -LiteralPath $SetupExe)) { throw 'setup.exe not found in mounted image.' };`,
+              `  ${sigBlock}`,
+              `  $Proc = Start-Process -FilePath $SetupExe -Wait -PassThru;`,
+              `  exit $Proc.ExitCode`,
+              `} finally {`,
+              `  Dismount-DiskImage -ImagePath '${safeImg}' -ErrorAction SilentlyContinue | Out-Null`,
+              `}`,
+            ].join(' ');
+            installRes = await execFileAsync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psScript], 1800000);
+          } else if (isMsix) {
+            const safeMsix = targetFile.replaceAll("'", "''");
+            const psScript = `$ErrorActionPreference = 'Stop'; Add-AppxPackage -Path '${safeMsix}' -ErrorAction Stop`;
+            installRes = await execFileAsync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psScript], 600000);
+          } else if (pkg.installType === 'msi') {
+            installRes = await execFileAsync('msiexec.exe', ['/i', targetFile, ...args], 300000);
+          } else {
+            installRes = await execFileAsync(targetFile, args, 300000);
+          }
 
           const okCodes = pkg.expectedExitCodes ?? [0, 3010];
           const needReboot = installRes.code === 3010 || installRes.code === 1641;
@@ -606,7 +677,7 @@ function registerIpc(): void {
         }
 
         for (const id of payload.packageIds) {
-          const pkg = RUNTIME_PACKAGES.find((p) => p.id === id);
+          const pkg = ALL_CATALOG_PACKAGES.find((p) => p.id === id);
           if (!pkg || pkg.installType === 'dism' || pkg.installType === 'check_only' || pkg.installType === 'retired') continue;
           const url = resolvePackageUrl(pkg, payload.javaDistribution);
           const target = path.join(targetDir, path.basename(pkg.fileName));
@@ -630,7 +701,7 @@ function registerIpc(): void {
         const manifest: OfflineManifest = {
           schemaVersion: 1,
           appName: 'RJSP AIO',
-          appVersion: '1.0.3',
+          appVersion: app.getVersion() || '1.0.7',
           createdAt: new Date().toISOString(),
           directory: targetDir,
           packages: Array.from(existingEntries.values()),

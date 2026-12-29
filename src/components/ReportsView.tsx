@@ -27,6 +27,7 @@ export function ReportsView({
 }: ReportsViewProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [importMsg, setImportMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.7';
 
   const reportToUse: InstallReport | null =
     lastReport ??
@@ -221,7 +222,7 @@ export function ReportsView({
           <div className="rounded-lg bg-[#20242a] border border-white/[0.07] p-4 space-y-2">
             <div className="text-sm font-semibold text-[#f1f5f9]">Windows Installer (.exe, NSIS)</div>
             <p className="text-xs text-[#8b95a5] leading-relaxed">
-              Creates <code className="font-mono text-[#e2e8f0]">RJSP-AIO-Setup-1.0.3-x64.exe</code> with install directory picker, Start Menu &amp; optional Desktop shortcut, embedded <code className="font-mono text-[#e2e8f0]">build/icon.ico</code>, icon cache refresh, and clean uninstaller.
+              Creates <code className="font-mono text-[#e2e8f0]">RJSP-AIO-Setup-{appVersion}-x64.exe</code> with install directory picker, Start Menu &amp; optional Desktop shortcut, embedded <code className="font-mono text-[#e2e8f0]">build/icon.ico</code>, icon cache refresh, and clean uninstaller.
             </p>
             <div className="text-xs text-[#cbd5e1] pt-1">
               Build: <code className="px-1.5 py-0.5 rounded bg-[#16181c] font-mono text-[11px]">scripts\build-installer.bat</code>
@@ -231,7 +232,7 @@ export function ReportsView({
           <div className="rounded-lg bg-[#20242a] border border-white/[0.07] p-4 space-y-2">
             <div className="text-sm font-semibold text-[#f1f5f9]">Portable Version (.exe &amp; .zip)</div>
             <p className="text-xs text-[#8b95a5] leading-relaxed">
-              Creates self-contained folder <code className="font-mono text-[#e2e8f0]">RJSP-AIO-Portable-v1.0.3-x64/</code>, standalone <code className="font-mono text-[#e2e8f0]">RJSP-AIO-Portable-1.0.3-x64.exe</code>, and zip archive with all runtimes, tools, DLLs, and cache locally stored in <code className="font-mono text-[#e2e8f0]">RJSP-AIO-Data\</code>.
+              Creates self-contained folder <code className="font-mono text-[#e2e8f0]">RJSP-AIO-Portable-v{appVersion}-x64/</code>, standalone <code className="font-mono text-[#e2e8f0]">RJSP-AIO-Portable-{appVersion}-x64.exe</code>, and zip archive with all runtimes, tools, DLLs, and cache locally stored in <code className="font-mono text-[#e2e8f0]">RJSP-AIO-Data\</code>.
             </p>
             <div className="text-xs text-[#cbd5e1] pt-1">
               Build: <code className="px-1.5 py-0.5 rounded bg-[#16181c] font-mono text-[11px]">scripts\build-portable.bat</code>

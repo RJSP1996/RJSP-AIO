@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import {
   LayoutDashboard,
   Cpu,
@@ -11,9 +12,10 @@ import {
   Settings,
   ListChecks,
   Layers,
+  AppWindow,
   X,
 } from 'lucide-react';
-import { RUNTIME_CATEGORIES } from '../shared/catalog';
+import { RUNTIME_CATEGORIES, SOFTWARE_PACKAGES } from '../shared/catalog';
 import type { NavSection, RuntimeCategoryId } from '../shared/types';
 import { AppIcon } from './AppIcon';
 
@@ -25,6 +27,7 @@ interface SidebarProps {
   categoryCounts: Record<RuntimeCategoryId, number>;
   mobileOpen: boolean;
   onCloseMobile: () => void;
+  isNative?: boolean;
 }
 
 const CATEGORY_ICON: Record<RuntimeCategoryId, typeof Cpu> = {
@@ -37,7 +40,7 @@ const CATEGORY_ICON: Record<RuntimeCategoryId, typeof Cpu> = {
   game_extra: Cpu,
 };
 
-export function Sidebar({
+export const Sidebar = memo(function Sidebar({
   activeSection,
   onSelect,
   selectedCount,
@@ -45,7 +48,9 @@ export function Sidebar({
   categoryCounts,
   mobileOpen,
   onCloseMobile,
+  isNative = false,
 }: SidebarProps) {
+  const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.7';
   const handleNav = (section: NavSection) => {
     onSelect(section);
     onCloseMobile();
@@ -138,6 +143,25 @@ export function Sidebar({
 
         <div className="space-y-0.5">
           <div className="px-3 pb-1 text-[11px] font-medium text-[#707a88]">
+            Software Suite
+          </div>
+          <button
+            type="button"
+            onClick={() => handleNav('softwares')}
+            className={navItemClass(activeSection === 'softwares')}
+          >
+            <span className="flex items-center gap-2.5 min-w-0">
+              <AppWindow size={15} strokeWidth={1.8} className="shrink-0" />
+              <span className="truncate">Softwares</span>
+            </span>
+            <span className="text-[11px] font-mono tabular-nums text-[#707a88] shrink-0">
+              {SOFTWARE_PACKAGES.length}
+            </span>
+          </button>
+        </div>
+
+        <div className="space-y-0.5">
+          <div className="px-3 pb-1 text-[11px] font-medium text-[#707a88]">
             Tools &amp; Packaging
           </div>
           <button
@@ -150,16 +174,18 @@ export function Sidebar({
               <span>Offline Manager</span>
             </span>
           </button>
-          <button
-            type="button"
-            onClick={() => handleNav('reports')}
-            className={navItemClass(activeSection === 'reports')}
-          >
-            <span className="flex items-center gap-2.5">
-              <FileBarChart2 size={15} strokeWidth={1.8} />
-              <span>Reports &amp; Build Kit</span>
-            </span>
-          </button>
+          {!isNative && (
+            <button
+              type="button"
+              onClick={() => handleNav('reports')}
+              className={navItemClass(activeSection === 'reports')}
+            >
+              <span className="flex items-center gap-2.5">
+                <FileBarChart2 size={15} strokeWidth={1.8} />
+                <span>Reports &amp; Build Kit</span>
+              </span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => handleNav('settings')}
@@ -174,7 +200,7 @@ export function Sidebar({
       </nav>
 
       <div className="px-4 py-3 border-t border-white/[0.06] text-[11px] leading-relaxed text-[#707a88]">
-        <div className="font-medium text-[#a1aab7]">RJSP AIO v1.0.3</div>
+        <div className="font-medium text-[#a1aab7]">RJSP AIO v{appVersion}</div>
         <div>Made by: RJSP (Rodney Jan S. Parian)</div>
       </div>
     </div>
@@ -195,4 +221,4 @@ export function Sidebar({
       )}
     </>
   );
-}
+});

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { ChevronDown, ChevronUp, Copy, Trash2, Check } from 'lucide-react';
 import type { LogEntry, LogLevel } from '../shared/types';
 
@@ -16,14 +16,18 @@ const LEVEL_COLOR: Record<LogLevel, string> = {
   error: 'text-rose-400',
 };
 
-export function LogPanel({ logs, onClear, expanded, onToggleExpand }: LogPanelProps) {
+export const LogPanel = memo(function LogPanel({ logs, onClear, expanded, onToggleExpand }: LogPanelProps) {
   const [filter, setFilter] = useState<'all' | LogLevel>('all');
   const [copied, setCopied] = useState(false);
 
-  const visible = filter === 'all' ? logs : logs.filter((l) => l.level === filter);
+  const visible = useMemo(() => {
+    if (!expanded) return [];
+    return filter === 'all' ? logs : logs.filter((l) => l.level === filter);
+  }, [expanded, filter, logs]);
 
   const handleCopy = async () => {
-    const text = visible
+    const source = expanded ? visible : logs;
+    const text = source
       .map((l) => `[${l.timestamp}] [${l.level.toUpperCase()}] ${l.message}`)
       .join('\n');
     try {
@@ -74,7 +78,7 @@ export function LogPanel({ logs, onClear, expanded, onToggleExpand }: LogPanelPr
           <button
             type="button"
             onClick={handleCopy}
-            disabled={visible.length === 0}
+            disabled={expanded ? visible.length === 0 : logs.length === 0}
             className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] rounded-md bg-[#20242a] hover:bg-[#2a3039] border border-white/[0.07] text-[#cbd5e1] disabled:opacity-40 btn-press"
             aria-label="Copy log output"
           >
@@ -117,4 +121,4 @@ export function LogPanel({ logs, onClear, expanded, onToggleExpand }: LogPanelPr
       )}
     </section>
   );
-}
+});

@@ -7,6 +7,10 @@ export type RuntimeCategoryId =
   | 'ms_extra'
   | 'game_extra';
 
+export type PackageCategoryId = RuntimeCategoryId | 'softwares';
+
+export type SoftwareGroup = 'office' | 'browsers' | 'utilities' | 'media' | 'dev' | 'drivers';
+
 export type Architecture = 'x86' | 'x64' | 'arm64' | 'any';
 
 export type RuntimeStatus =
@@ -32,6 +36,7 @@ export type LogLevel = 'info' | 'success' | 'warn' | 'error';
 export type NavSection =
   | 'dashboard'
   | RuntimeCategoryId
+  | 'softwares'
   | 'queue'
   | 'offline'
   | 'reports'
@@ -62,14 +67,15 @@ export interface RuntimeCategoryMeta {
 export interface RuntimePackage {
   id: string;
   name: string;
-  category: RuntimeCategoryId;
+  category: PackageCategoryId;
+  softwareGroup?: SoftwareGroup;
   version: string;
   family?: string;
   architecture: Architecture;
   vendor: string;
   officialUrl: string;
   fileName: string;
-  installType: 'exe' | 'msi' | 'dism' | 'check_only' | 'retired';
+  installType: 'exe' | 'msi' | 'img' | 'dism' | 'check_only' | 'retired';
   silentArgs: string[];
   repairArgs?: string[];
   dismFeature?: string;
@@ -135,7 +141,7 @@ export interface LogEntry {
 export interface QueueItem {
   packageId: string;
   name: string;
-  category: RuntimeCategoryId;
+  category: PackageCategoryId;
   architecture: Architecture;
   version: string;
   state: QueueItemState;
@@ -285,6 +291,7 @@ export interface RJSPNativeAPI {
 }
 
 declare global {
+  const __APP_VERSION__: string | undefined;
   interface Window {
     rjspNative?: RJSPNativeAPI;
   }

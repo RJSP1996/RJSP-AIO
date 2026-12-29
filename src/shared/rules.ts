@@ -1,17 +1,17 @@
-import { OFFICIAL_ALLOWED_HOSTS, RUNTIME_PACKAGES, resolvePackageUrl } from './catalog';
+import { ALL_CATALOG_PACKAGES, OFFICIAL_ALLOWED_HOSTS, resolvePackageUrl } from './catalog';
 import type {
   AppSettings,
   DetectionRecord,
   InstallMode,
   InstallReport,
   JavaDistribution,
-  RuntimeCategoryId,
+  PackageCategoryId,
   RuntimePackage,
   RuntimeStatus,
   SystemInfo,
 } from './types';
 
-export const CATEGORY_INSTALL_ORDER: Record<RuntimeCategoryId, number> = {
+export const CATEGORY_INSTALL_ORDER: Record<PackageCategoryId, number> = {
   netfx: 1,
   vcpp: 2,
   directx: 3,
@@ -19,6 +19,7 @@ export const CATEGORY_INSTALL_ORDER: Record<RuntimeCategoryId, number> = {
   java: 5,
   ms_extra: 6,
   game_extra: 7,
+  softwares: 8,
 };
 
 export function isOfficialHttpsUrl(rawUrl: string): boolean {
@@ -105,7 +106,7 @@ export function buildInstallQueue(options: {
   detectionMap: Record<string, DetectionRecord>;
   includeOptionalInFull?: boolean;
 }): { queue: RuntimePackage[]; skipped: Array<{ pkg: RuntimePackage; reason: string }> } {
-  const catalog = options.catalog ?? RUNTIME_PACKAGES;
+  const catalog = options.catalog ?? ALL_CATALOG_PACKAGES;
   const byId = new Map(catalog.map((p) => [p.id, p]));
   const selectedSet = new Set(options.selectedIds);
   const candidates: RuntimePackage[] = [];
@@ -113,8 +114,9 @@ export function buildInstallQueue(options: {
 
   for (const pkg of catalog) {
     if (options.mode === 'express') {
-      if (!pkg.recommendedExpress) continue;
+      if (pkg.category === 'softwares' || !pkg.recommendedExpress) continue;
     } else if (options.mode === 'full') {
+      if (pkg.category === 'softwares') continue;
       if (pkg.installType === 'check_only' || pkg.installType === 'retired') continue;
       if (pkg.optional && options.includeOptionalInFull === false) continue;
     } else if (options.mode === 'custom' || options.mode === 'offline') {
@@ -125,6 +127,7 @@ export function buildInstallQueue(options: {
         pkg.installType === 'exe' || pkg.installType === 'msi' || pkg.installType === 'dism';
       if (!repairable) continue;
       if (selectedSet.size > 0 && !selectedSet.has(pkg.id)) continue;
+      if (selectedSet.size === 0 && pkg.category === 'softwares') continue;
       if (
         selectedSet.size === 0 &&
         det &&
@@ -427,15 +430,27 @@ export function generatePowerShellScript(options: {
       continue;
     }
 
+    if (pkg.installType === 'check_only' || pkg.installType === 'retired') {
+      lines.push(
+        `Write-Log "INFO: ${safeName} is hosted behind an interactive vendor download page: ${safeUrl}"`,
+        ''
+      );
+      continue;
+    }
+
     const argsList = (mode === 'repair' && pkg.repairArgs ? pkg.repairArgs : pkg.silentArgs)
       .map((a) => `'${escapePowerShellSingleQuoted(a)}'`)
       .join(', ');
+
+    const psHeaders = safeUrl.startsWith('https://drivers.amd.com/')
+      ? ` -Headers @{ Referer = 'https://www.amd.com/' }`
+      : '';
 
     lines.push(
       `$Target = Join-Path $CacheDir '${safeFile}'`,
       `if (-not (Test-Path $Target)) {`,
       `  Write-Log "Downloading from official source: ${safeUrl}"`,
-      `  try { Invoke-WebRequest -Uri '${safeUrl}' -OutFile $Target -UseBasicParsing -MaximumRedirection 10 }`,
+      `  try { Invoke-WebRequest -Uri '${safeUrl}' -OutFile $Target -UseBasicParsing -MaximumRedirection 10${psHeaders} }`,
       `  catch { Write-Log "ERROR: Download failed for ${safeName}: $($_.Exception.Message)"; $Target = $null }`,
       `}`,
       `if ($Target -and (Test-Path $Target)) {`,
@@ -446,14 +461,45 @@ export function generatePowerShellScript(options: {
     if (settings.requireAuthenticode) {
       lines.push(
         `  $Sig = Get-AuthenticodeSignature -FilePath $Target`,
-        `  if ($Sig.Status -ne 'Valid' -and '${pkg.fileName}' -notlike '*.zip') {`,
+        `  if ($Sig.Status -ne 'Valid' -and '${pkg.fileName}' -notlike '*.zip' -and '${pkg.fileName}' -notlike '*.img' -and '${pkg.fileName}' -notlike '*.msix') {`,
         `    Write-Log "ERROR: Digital signature check failed ($($Sig.Status)). Skipping execution for safety."`,
         `    $Target = $null`,
         `  }`
       );
     }
 
-    if (pkg.fileName.endsWith('.zip')) {
+    if (pkg.installType === 'img' || pkg.fileName.toLowerCase().endsWith('.img')) {
+      const sigCheck = settings.requireAuthenticode
+        ? `      if ((Get-AuthenticodeSignature -FilePath $SetupExe).Status -ne 'Valid') { throw "Setup.exe inside offline image failed signature check." }`
+        : '';
+      lines.push(
+        `  if ($Target) {`,
+        `    $Mount = Mount-DiskImage -ImagePath $Target -PassThru`,
+        `    try {`,
+        `      $Vol = $Mount | Get-Volume | Select-Object -First 1`,
+        `      $DriveRoot = "$($Vol.DriveLetter):\\"`,
+        `      $SetupExe = Join-Path $DriveRoot 'setup.exe'`,
+        `      if (-not (Test-Path $SetupExe)) { $SetupExe = Join-Path $DriveRoot 'Office\\Setup64.exe' }`,
+        sigCheck,
+        `      if (Test-Path $SetupExe) { $Proc = Start-Process -FilePath $SetupExe -Wait -PassThru; Write-Log "Image setup exit code: $($Proc.ExitCode)" }`,
+        `      else { Write-Log "ERROR: Could not locate setup.exe inside mounted image." }`,
+        `    } finally {`,
+        `      Dismount-DiskImage -ImagePath $Target -ErrorAction SilentlyContinue | Out-Null`,
+        `    }`,
+        `  }`
+      );
+    } else if (pkg.fileName.toLowerCase().endsWith('.msix')) {
+      lines.push(
+        `  if ($Target) {`,
+        `    try {`,
+        `      Add-AppxPackage -Path $Target -ErrorAction Stop`,
+        `      Write-Log "MSIX package installed successfully."`,
+        `    } catch {`,
+        `      Write-Log "ERROR: MSIX install failed: $($_.Exception.Message)"`,
+        `    }`,
+        `  }`
+      );
+    } else if (pkg.fileName.toLowerCase().endsWith('.zip')) {
       lines.push(
         `  if ($Target) {`,
         `    $ExtractDir = Join-Path $CacheDir 'extract-${escapePowerShellSingleQuoted(pkg.id)}'`,

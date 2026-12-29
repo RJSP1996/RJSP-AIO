@@ -15,6 +15,7 @@ const ACCENTS: Array<{ id: AccentTheme; label: string; swatch: string }> = [
 ];
 
 export function SettingsView({ settings, onUpdate }: SettingsViewProps) {
+  const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.7';
   return (
     <div className="max-w-[960px] mx-auto px-5 sm:px-7 py-6 space-y-6">
       <div>
@@ -139,7 +140,7 @@ export function SettingsView({ settings, onUpdate }: SettingsViewProps) {
             <h2 className="text-lg font-bold text-[#f1f5f9]">RJSP AIO</h2>
             <div className="text-sm text-[#cbd5e1]">Made by: RJSP (Rodney Jan S. Parian)</div>
             <div className="text-xs text-[#8b95a5] mt-0.5">
-              Version 1.0.3 · Shared UI for Web Preview &amp; Native Windows Desktop (Electron + NSIS)
+              Version {appVersion} · Shared UI for Web Preview &amp; Native Windows Desktop (Electron + NSIS)
             </div>
           </div>
         </div>
