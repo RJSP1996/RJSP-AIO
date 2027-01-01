@@ -287,6 +287,7 @@ export interface RJSPNativeAPI {
     defaultOfflineDir?: string;
     isPortable?: boolean;
     dataDir?: string;
+    scanWarning?: string;
   }>;
   createRestorePoint: (description: string) => Promise<{ ok: boolean; message: string }>;
   requestAdminRelaunch: () => Promise<{ ok: boolean; message: string }>;

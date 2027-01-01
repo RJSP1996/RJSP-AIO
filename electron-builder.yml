@@ -16,6 +16,9 @@ files:
   - package.json
   - "!node_modules/**/*"
 
+asarUnpack:
+  - scripts/scan-system.ps1
+
 extraMetadata:
   main: dist-electron/electron/main.cjs
   author: "RJSP (Rodney Jan S. Parian)"

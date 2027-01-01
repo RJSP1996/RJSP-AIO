@@ -229,10 +229,18 @@ export function DashboardView({
             <div className="min-w-0">
               <div className="text-[11px] text-[#707a88]">Storage &amp; Memory</div>
               <div className="text-[13px] font-semibold text-[#f1f5f9] font-mono tabular-nums mt-0.5">
-                {system ? `${system.diskFreeGB} GB free` : '—'}
+                {system
+                  ? system.diskTotalGB > 0
+                    ? `${system.diskFreeGB} GB free`
+                    : 'Disk info unavailable'
+                  : '—'}
               </div>
               <div className="text-[11px] text-[#8b95a5] font-mono tabular-nums mt-0.5">
-                {system ? `${system.diskTotalGB} GB total · ${system.ramTotalGB} GB RAM` : '—'}
+                {system
+                  ? system.diskTotalGB > 0
+                    ? `${system.diskTotalGB} GB total · ${system.ramTotalGB} GB RAM`
+                    : `${system.ramTotalGB} GB RAM`
+                  : '—'}
               </div>
             </div>
           </div>

@@ -2529,77 +2529,246 @@ function execFileAsync(cmd, args, timeoutMs = 12e4) {
   return new Promise((resolve) => {
     const child = (0, import_node_child_process.spawn)(cmd, args, { shell: false, windowsHide: true });
     const MAX_CAPTURE_BYTES = 2 * 1024 * 1024;
-    let stdout = "";
-    let stderr = "";
+    const stdoutChunks = [];
+    const stderrChunks = [];
+    let stdoutLen = 0;
+    let stderrLen = 0;
     const timer = setTimeout(() => {
       try {
         child.kill();
       } catch {
       }
-      resolve({ code: -1, stdout, stderr: `${stderr}
-Process timed out.` });
+      resolve({
+        code: -1,
+        stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+        stderr: `${Buffer.concat(stderrChunks).toString("utf8")}
+Process timed out.`
+      });
     }, timeoutMs);
     child.stdout?.on("data", (chunk) => {
-      if (stdout.length < MAX_CAPTURE_BYTES) {
-        stdout += String(chunk).slice(0, MAX_CAPTURE_BYTES - stdout.length);
+      if (stdoutLen < MAX_CAPTURE_BYTES) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        const slice = buf.subarray(0, MAX_CAPTURE_BYTES - stdoutLen);
+        stdoutChunks.push(slice);
+        stdoutLen += slice.length;
       }
     });
     child.stderr?.on("data", (chunk) => {
-      if (stderr.length < MAX_CAPTURE_BYTES) {
-        stderr += String(chunk).slice(0, MAX_CAPTURE_BYTES - stderr.length);
+      if (stderrLen < MAX_CAPTURE_BYTES) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        const slice = buf.subarray(0, MAX_CAPTURE_BYTES - stderrLen);
+        stderrChunks.push(slice);
+        stderrLen += slice.length;
       }
     });
     child.on("error", (err) => {
       clearTimeout(timer);
-      resolve({ code: -1, stdout, stderr: err.message });
+      resolve({
+        code: -1,
+        stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+        stderr: err.message
+      });
     });
     child.on("close", (code) => {
       clearTimeout(timer);
-      resolve({ code: code ?? -1, stdout, stderr });
+      resolve({
+        code: code ?? -1,
+        stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+        stderr: Buffer.concat(stderrChunks).toString("utf8")
+      });
     });
   });
 }
-async function detectWindowsSystem() {
-  const scanScript = import_node_path.default.join(import_electron.app.getAppPath(), "scripts", "scan-system.ps1");
-  if (process.platform === "win32" && import_node_fs.default.existsSync(scanScript)) {
-    const res = await execFileAsync(
-      "powershell.exe",
-      ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scanScript, "-StdoutJson"],
-      45e3
+function getWindowsPowerShellPath() {
+  const sysRoot = process.env.SystemRoot || process.env.WINDIR || "C:\\Windows";
+  const candidate = import_node_path.default.join(sysRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  if (import_node_fs.default.existsSync(candidate)) return candidate;
+  return "powershell.exe";
+}
+function getHostDiskStats() {
+  try {
+    const driveRoot = process.platform === "win32" ? `${process.env.SystemDrive || "C:"}\\` : import_node_path.default.parse(process.execPath).root || import_node_os.default.homedir();
+    const stat = import_node_fs.default.statfsSync(driveRoot);
+    const totalBytes = Number(stat.bsize) * Number(stat.blocks);
+    const freeBytes = Number(stat.bsize) * Number(stat.bavail);
+    return {
+      totalGB: Math.round(totalBytes / 1024 ** 3 * 10) / 10,
+      freeGB: Math.round(freeBytes / 1024 ** 3 * 10) / 10
+    };
+  } catch {
+    return { freeGB: 0, totalGB: 0 };
+  }
+}
+async function checkInternetConnectivity() {
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 3e3);
+    const res = await fetch("https://aka.ms/vs/17/release/vc_redist.x64.exe", {
+      method: "HEAD",
+      redirect: "manual",
+      signal: ctrl.signal
+    });
+    clearTimeout(timer);
+    return res.status > 0;
+  } catch {
+    return false;
+  }
+}
+function resolveRunnableScanScript() {
+  const unpackedCandidates = [];
+  if (process.resourcesPath) {
+    unpackedCandidates.push(
+      import_node_path.default.join(process.resourcesPath, "app.asar.unpacked", "scripts", "scan-system.ps1"),
+      import_node_path.default.join(process.resourcesPath, "scripts", "scan-system.ps1")
     );
-    if (res.code === 0 && res.stdout.trim()) {
-      try {
-        const parsed = JSON.parse(res.stdout.trim());
-        return {
-          system: { ...parsed.system, executionEnv: "windows-native" },
-          detections: parsed.detections
-        };
-      } catch {
+  }
+  unpackedCandidates.push(import_node_path.default.join(import_node_path.default.dirname(process.execPath), "scripts", "scan-system.ps1"));
+  for (const candidate of unpackedCandidates) {
+    if (!candidate.includes(`.asar${import_node_path.default.sep}`) && import_node_fs.default.existsSync(candidate)) {
+      return { scriptPath: candidate, cleanupPath: null };
+    }
+  }
+  const asarCandidate = import_node_path.default.join(import_electron.app.getAppPath(), "scripts", "scan-system.ps1");
+  if (import_node_fs.default.existsSync(asarCandidate)) {
+    if (!asarCandidate.includes(`.asar${import_node_path.default.sep}`)) {
+      return { scriptPath: asarCandidate, cleanupPath: null };
+    }
+    try {
+      const content = import_node_fs.default.readFileSync(asarCandidate, "utf8");
+      const tempDir = import_node_fs.default.mkdtempSync(import_node_path.default.join(import_node_os.default.tmpdir(), "rjsp-aio-scan-"));
+      const tempFile = import_node_path.default.join(tempDir, "scan-system.ps1");
+      import_node_fs.default.writeFileSync(tempFile, content, "utf8");
+      return { scriptPath: tempFile, cleanupPath: tempDir };
+    } catch {
+      return { scriptPath: null, cleanupPath: null };
+    }
+  }
+  return { scriptPath: null, cleanupPath: null };
+}
+function extractJsonObject(raw) {
+  const cleaned = raw.replace(/^\uFEFF/, "").trim();
+  const start = cleaned.indexOf("{");
+  const end = cleaned.lastIndexOf("}");
+  if (start !== -1 && end > start) {
+    return cleaned.slice(start, end + 1);
+  }
+  return cleaned;
+}
+function normalizeArchFromHost() {
+  const raw = (process.env.PROCESSOR_ARCHITEW6432 || process.env.PROCESSOR_ARCHITECTURE || "").toUpperCase();
+  if (raw === "ARM64" || process.arch === "arm64") return "arm64";
+  if (raw === "AMD64" || raw === "X64" || process.arch === "x64") return "x64";
+  if (raw === "X86" || process.arch === "ia32") return "x86";
+  return "unknown";
+}
+function normalizeWindowsOsName() {
+  if (process.platform !== "win32") return `${import_node_os.default.type()} ${import_node_os.default.release()}`;
+  const build = Number.parseInt(import_node_os.default.release().split(".").pop() || "0", 10);
+  if (Number.isFinite(build) && build >= 22e3) return `Windows 11 (${import_node_os.default.release()})`;
+  if (import_node_os.default.release().startsWith("10.")) return `Windows 10 (${import_node_os.default.release()})`;
+  return `Windows (${import_node_os.default.release()})`;
+}
+async function detectWindowsSystem() {
+  const fallbackDisk = getHostDiskStats();
+  const fallbackArch = normalizeArchFromHost();
+  const fallbackCpu = (import_node_os.default.cpus()[0]?.model?.trim() || "Unknown CPU").replace(/\s+/g, " ");
+  const fallbackRam = Math.round(import_node_os.default.totalmem() / 1024 ** 3 * 10) / 10;
+  const fallbackOsName = normalizeWindowsOsName();
+  const internetPromise = checkInternetConnectivity();
+  let scanWarning;
+  if (process.platform === "win32") {
+    const { scriptPath, cleanupPath } = resolveRunnableScanScript();
+    try {
+      if (scriptPath) {
+        const psExe = getWindowsPowerShellPath();
+        const res = await execFileAsync(
+          psExe,
+          ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath, "-StdoutJson"],
+          45e3
+        );
+        if (res.code === 0 && res.stdout.trim()) {
+          const parsed = JSON.parse(extractJsonObject(res.stdout));
+          const psSys = parsed.system ?? {};
+          const rawDets = parsed.detections;
+          const detections = Array.isArray(rawDets) ? rawDets : rawDets ? [rawDets] : [];
+          const internetConnected2 = await internetPromise;
+          const diskFreeGB = typeof psSys.diskFreeGB === "number" && psSys.diskFreeGB > 0 ? psSys.diskFreeGB : fallbackDisk.freeGB;
+          const diskTotalGB = typeof psSys.diskTotalGB === "number" && psSys.diskTotalGB > 0 ? psSys.diskTotalGB : fallbackDisk.totalGB;
+          const ramTotalGB = typeof psSys.ramTotalGB === "number" && psSys.ramTotalGB > 0 ? psSys.ramTotalGB : fallbackRam;
+          const cpuModel = psSys.cpuModel && psSys.cpuModel.trim() && psSys.cpuModel !== "Unknown CPU" ? psSys.cpuModel.trim().replace(/\s+/g, " ") : fallbackCpu;
+          const osName = psSys.osName && psSys.osName.trim() ? psSys.osName.trim() : fallbackOsName;
+          const osVersion = psSys.osVersion && psSys.osVersion.trim() ? psSys.osVersion.trim() : import_node_os.default.release();
+          const buildNumber = psSys.buildNumber && psSys.buildNumber.trim() ? psSys.buildNumber.trim() : import_node_os.default.release().split(".").pop() || "0";
+          const gpuName = psSys.gpuName && psSys.gpuName.trim() ? psSys.gpuName.trim() : "Unknown GPU";
+          const gpuVendor = psSys.gpuVendor || "unknown";
+          return {
+            system: {
+              executionEnv: "windows-native",
+              osName,
+              osPlatform: "win32",
+              osVersion,
+              buildNumber,
+              architecture: psSys.architecture && psSys.architecture !== "unknown" ? psSys.architecture : fallbackArch,
+              hostname: psSys.hostname && psSys.hostname.trim() ? psSys.hostname.trim() : import_node_os.default.hostname(),
+              cpuModel,
+              ramTotalGB,
+              diskFreeGB,
+              diskTotalGB,
+              gpuName,
+              gpuVendor,
+              isAdmin: Boolean(psSys.isAdmin),
+              internetConnected: internetConnected2,
+              directXVersion: psSys.directXVersion && psSys.directXVersion.trim() ? psSys.directXVersion.trim() : "DirectX 12",
+              powershellAvailable: true,
+              scannedAt: psSys.scannedAt || (/* @__PURE__ */ new Date()).toISOString()
+            },
+            detections
+          };
+        }
+        scanWarning = res.stderr.trim() || `PowerShell scanner exited with code ${res.code}.`;
+      } else {
+        scanWarning = "scan-system.ps1 could not be located in the portable package.";
+      }
+    } catch (err) {
+      scanWarning = err instanceof Error ? err.message : "Failed to parse system scan output.";
+    } finally {
+      if (cleanupPath) {
+        try {
+          import_node_fs.default.rmSync(cleanupPath, { recursive: true, force: true });
+        } catch {
+        }
       }
     }
   }
+  let isAdminFallback = false;
+  if (process.platform === "win32") {
+    const adminRes = await execFileAsync("net.exe", ["session"], 5e3);
+    isAdminFallback = adminRes.code === 0;
+  }
+  const internetConnected = await internetPromise;
   return {
     system: {
       executionEnv: process.platform === "win32" ? "windows-native" : "web-preview",
-      osName: `${import_node_os.default.type()} ${import_node_os.default.release()}`,
+      osName: fallbackOsName,
       osPlatform: process.platform,
       osVersion: import_node_os.default.release(),
       buildNumber: import_node_os.default.release().split(".").pop() || "0",
-      architecture: process.arch === "x64" ? "x64" : process.arch === "arm64" ? "arm64" : "x86",
+      architecture: fallbackArch,
       hostname: import_node_os.default.hostname(),
-      cpuModel: import_node_os.default.cpus()[0]?.model?.trim() || "Unknown CPU",
-      ramTotalGB: Math.round(import_node_os.default.totalmem() / 1024 ** 3 * 10) / 10,
-      diskFreeGB: 0,
-      diskTotalGB: 0,
-      gpuName: "Pending WMI scan",
+      cpuModel: fallbackCpu,
+      ramTotalGB: fallbackRam,
+      diskFreeGB: fallbackDisk.freeGB,
+      diskTotalGB: fallbackDisk.totalGB,
+      gpuName: process.platform === "win32" ? "WMI GPU scan unavailable" : "N/A",
       gpuVendor: "unknown",
-      isAdmin: false,
-      internetConnected: true,
+      isAdmin: isAdminFallback,
+      internetConnected,
       directXVersion: process.platform === "win32" ? "DirectX 12" : "N/A",
       powershellAvailable: process.platform === "win32",
       scannedAt: (/* @__PURE__ */ new Date()).toISOString()
     },
-    detections: []
+    detections: [],
+    scanWarning
   };
 }
 async function computeSha256(filePath) {

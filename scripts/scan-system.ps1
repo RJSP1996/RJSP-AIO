@@ -10,16 +10,54 @@ param(
 #>
 
 $ErrorActionPreference = "SilentlyContinue"
+try {
+  [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+  $OutputEncoding = [System.Text.Encoding]::UTF8
+} catch { }
 
 $os = Get-CimInstance Win32_OperatingSystem
+if (-not $os) { $os = Get-WmiObject Win32_OperatingSystem }
 $cs = Get-CimInstance Win32_ComputerSystem
+if (-not $cs) { $cs = Get-WmiObject Win32_ComputerSystem }
 $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
-$gpu = Get-CimInstance Win32_VideoController | Select-Object -First 1
-$sysDrive = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$($env:SystemDrive)'"
+if (-not $cpu) { $cpu = Get-WmiObject Win32_Processor | Select-Object -First 1 }
 
-$arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } elseif ([Environment]::Is64BitOperatingSystem) { "x64" } else { "x86" }
-$gpuName = if ($gpu) { [string]$gpu.Name } else { "Unknown GPU" }
-$gpuVendor = if ($gpuName -match "NVIDIA") { "nvidia" } elseif ($gpuName -match "AMD|Radeon") { "amd" } elseif ($gpuName -match "Intel") { "intel" } elseif ($gpuName -match "Basic|Hyper-V|VMware|VirtualBox") { "virtual" } else { "unknown" }
+$allGpus = @(Get-CimInstance Win32_VideoController)
+if ($allGpus.Count -eq 0) { $allGpus = @(Get-WmiObject Win32_VideoController) }
+$physicalGpus = @($allGpus | Where-Object { $_.Name -and ($_.Name -notmatch "Basic|Hyper-V|VMware|VirtualBox|Parsec|Citrix|Indirect|Remote|Mirage|Microsoft Remote") })
+$gpu = if ($physicalGpus.Count -gt 0) {
+  $preferred = $physicalGpus | Where-Object { $_.Name -match "NVIDIA|AMD|Radeon" } | Select-Object -First 1
+  if ($preferred) { $preferred } else { $physicalGpus | Select-Object -First 1 }
+} else {
+  $allGpus | Select-Object -First 1
+}
+
+$sysDriveId = if ($env:SystemDrive) { $env:SystemDrive } else { "C:" }
+$sysDrive = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$sysDriveId'"
+if (-not $sysDrive) { $sysDrive = Get-WmiObject Win32_LogicalDisk -Filter "DeviceID='$sysDriveId'" }
+$psDrive = $null
+if (-not $sysDrive) {
+  $driveLetter = $sysDriveId.TrimEnd(':')
+  $psDrive = Get-PSDrive -Name $driveLetter -PSProvider FileSystem 2>$null
+}
+
+$regCv = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion" 2>$null
+$buildNum = if ($os -and $os.BuildNumber) { [string]$os.BuildNumber } elseif ($regCv -and $regCv.CurrentBuildNumber) { [string]$regCv.CurrentBuildNumber } else { [string][Environment]::OSVersion.Version.Build }
+$osVer = if ($os -and $os.Version) { [string]$os.Version } else { [string][Environment]::OSVersion.Version.ToString() }
+$osCaption = if ($os -and $os.Caption) { ([string]$os.Caption).Trim() } elseif ($regCv -and $regCv.ProductName) {
+  $pn = ([string]$regCv.ProductName).Trim()
+  if ([int]$buildNum -ge 22000 -and $pn -match "Windows 10") { $pn -replace "Windows 10", "Windows 11" } else { $pn }
+} else {
+  "Windows ($osVer)"
+}
+
+$rawArch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+$arch = if ($rawArch -eq "ARM64") { "arm64" } elseif ([Environment]::Is64BitOperatingSystem) { "x64" } else { "x86" }
+$gpuName = if ($gpu -and $gpu.Name) { ([string]$gpu.Name).Trim() } else { "Unknown GPU" }
+$gpuVendor = if ($gpuName -match "NVIDIA") { "nvidia" } elseif ($gpuName -match "AMD|Radeon") { "amd" } elseif ($gpuName -match "Intel") { "intel" } elseif ($gpuName -match "Basic|Hyper-V|VMware|VirtualBox|Parsec|Citrix|Remote") { "virtual" } else { "unknown" }
+$cpuModel = if ($cpu -and $cpu.Name) { (([string]$cpu.Name).Trim() -replace '\s+', ' ') } else { "Unknown CPU" }
+$diskFreeGB = if ($sysDrive -and $null -ne $sysDrive.FreeSpace) { [math]::Round($sysDrive.FreeSpace / 1GB, 1) } elseif ($psDrive -and $null -ne $psDrive.Free) { [math]::Round($psDrive.Free / 1GB, 1) } else { 0 }
+$diskTotalGB = if ($sysDrive -and $null -ne $sysDrive.Size) { [math]::Round($sysDrive.Size / 1GB, 1) } elseif ($psDrive -and $null -ne $psDrive.Free -and $null -ne $psDrive.Used) { [math]::Round(($psDrive.Free + $psDrive.Used) / 1GB, 1) } else { 0 }
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 
 $detections = New-Object System.Collections.Generic.List[object]
@@ -239,19 +277,21 @@ if ($gpuVendor -eq "nvidia") {
   Add-Det "drv-nvidia-legacy-58278" "Not Compatible" "" "Non-NVIDIA GPU detected"
 }
 
+$ramTotalGB = if ($cs -and $cs.TotalPhysicalMemory) { [math]::Round($cs.TotalPhysicalMemory / 1GB, 1) } else { 0 }
+
 $result = [pscustomobject]@{
   system = [pscustomobject]@{
     executionEnv = "windows-native"
-    osName = [string]$os.Caption
+    osName = $osCaption
     osPlatform = "win32"
-    osVersion = [string]$os.Version
-    buildNumber = [string]$os.BuildNumber
+    osVersion = $osVer
+    buildNumber = $buildNum
     architecture = $arch
     hostname = $env:COMPUTERNAME
-    cpuModel = if ($cpu) { ([string]$cpu.Name).Trim() } else { "Unknown CPU" }
-    ramTotalGB = if ($cs) { [math]::Round($cs.TotalPhysicalMemory / 1GB, 1) } else { 0 }
-    diskFreeGB = if ($sysDrive) { [math]::Round($sysDrive.FreeSpace / 1GB, 1) } else { 0 }
-    diskTotalGB = if ($sysDrive) { [math]::Round($sysDrive.Size / 1GB, 1) } else { 0 }
+    cpuModel = $cpuModel
+    ramTotalGB = $ramTotalGB
+    diskFreeGB = $diskFreeGB
+    diskTotalGB = $diskTotalGB
     gpuName = $gpuName
     gpuVendor = $gpuVendor
     isAdmin = $isAdmin
@@ -260,7 +300,7 @@ $result = [pscustomobject]@{
     powershellAvailable = $true
     scannedAt = (Get-Date).ToUniversalTime().ToString("o")
   }
-  detections = $detections
+  detections = @($detections)
 }
 
 $json = $result | ConvertTo-Json -Depth 6

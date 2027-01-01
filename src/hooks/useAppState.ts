@@ -171,7 +171,11 @@ export function useAppState() {
             return prev;
           });
         }
-        addLog('success', `Native Windows scan complete: ${res.system.osName} (${res.system.architecture}), ${res.detections.length} checks recorded.`);
+        if (res.scanWarning) {
+          addLog('warn', `Native Windows scan completed with fallback info (${res.detections.length} checks): ${res.scanWarning}`);
+        } else {
+          addLog('success', `Native Windows scan complete: ${res.system.osName} (${res.system.architecture}), ${res.detections.length} checks recorded.`);
+        }
       } else {
         const res = await fetch('/api/system/info');
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -262,10 +266,13 @@ export function useAppState() {
 
   useEffect(() => {
     void refreshSystem();
-    void refreshOfflineStatus();
     void refreshBuildKit();
     void checkForAppUpdates(true);
-  }, [refreshSystem, refreshOfflineStatus, refreshBuildKit, checkForAppUpdates]);
+  }, [refreshSystem, refreshBuildKit, checkForAppUpdates]);
+
+  useEffect(() => {
+    void refreshOfflineStatus();
+  }, [refreshOfflineStatus]);
 
   useEffect(() => {
     if (!window.rjspNative) return;
