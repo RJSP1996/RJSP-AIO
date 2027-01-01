@@ -28,6 +28,7 @@ interface SidebarProps {
   mobileOpen: boolean;
   onCloseMobile: () => void;
   isNative?: boolean;
+  updateAvailable?: boolean;
 }
 
 const CATEGORY_ICON: Record<RuntimeCategoryId, typeof Cpu> = {
@@ -49,8 +50,9 @@ export const Sidebar = memo(function Sidebar({
   mobileOpen,
   onCloseMobile,
   isNative = false,
+  updateAvailable = false,
 }: SidebarProps) {
-  const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.7';
+  const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.8';
   const handleNav = (section: NavSection) => {
     onSelect(section);
     onCloseMobile();
@@ -195,6 +197,13 @@ export const Sidebar = memo(function Sidebar({
               <Settings size={15} strokeWidth={1.8} />
               <span>Settings &amp; About</span>
             </span>
+            {updateAvailable && (
+              <span
+                className="w-2 h-2 rounded-full bg-emerald-400 shrink-0"
+                title="Update available on GitHub Releases"
+                aria-label="Update available"
+              />
+            )}
           </button>
         </div>
       </nav>

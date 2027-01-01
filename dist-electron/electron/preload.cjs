@@ -18,6 +18,8 @@ var api = {
   selectDirectory: () => import_electron.ipcRenderer.invoke("rjsp:select-directory"),
   runQueue: (payload) => import_electron.ipcRenderer.invoke("rjsp:run-queue", payload),
   cancelQueue: () => import_electron.ipcRenderer.invoke("rjsp:cancel-queue"),
+  pauseQueue: () => import_electron.ipcRenderer.invoke("rjsp:pause-queue"),
+  resumeQueue: () => import_electron.ipcRenderer.invoke("rjsp:resume-queue"),
   skipCurrentPackage: (packageId) => import_electron.ipcRenderer.invoke("rjsp:skip-package", packageId),
   onInstallEvent: (cb) => {
     const handler = (_e, evt) => cb(evt);
@@ -26,7 +28,10 @@ var api = {
   },
   downloadOfflineCollection: (payload) => import_electron.ipcRenderer.invoke("rjsp:download-offline", payload),
   verifyOfflineDirectory: (directory) => import_electron.ipcRenderer.invoke("rjsp:verify-offline", directory),
+  importOfflineManifest: (payload) => import_electron.ipcRenderer.invoke("rjsp:import-offline-manifest", payload),
   saveTextFile: (payload) => import_electron.ipcRenderer.invoke("rjsp:save-text-file", payload),
+  openTextFile: (payload) => import_electron.ipcRenderer.invoke("rjsp:open-text-file", payload),
+  checkForUpdates: () => import_electron.ipcRenderer.invoke("rjsp:check-updates"),
   openPath: (targetPath) => import_electron.ipcRenderer.invoke("rjsp:open-path", targetPath)
 };
 import_electron.contextBridge.exposeInMainWorld("rjspNative", api);

@@ -1,17 +1,19 @@
 import { memo, useEffect, useState } from 'react';
-import { Minus, Square, Copy, X, Menu } from 'lucide-react';
+import { Minus, Square, Copy, X, Menu, Search } from 'lucide-react';
 import { AppIcon } from './AppIcon';
 
 interface TitleBarProps {
   executionEnv: 'windows-native' | 'web-preview';
   onToggleMobileNav: () => void;
   onWindowActionFeedback: (msg: string) => void;
+  onOpenSearch: () => void;
 }
 
 export const TitleBar = memo(function TitleBar({
   executionEnv,
   onToggleMobileNav,
   onWindowActionFeedback,
+  onOpenSearch,
 }: TitleBarProps) {
   const [isMaximized, setIsMaximized] = useState(false);
   const isNative = Boolean(window.rjspNative?.isNative);
@@ -95,8 +97,19 @@ export const TitleBar = memo(function TitleBar({
       </div>
 
       <div className="flex items-center h-full electron-no-drag shrink-0">
+        <button
+          type="button"
+          onClick={onOpenSearch}
+          className="inline-flex items-center gap-2 px-2.5 h-7 mr-2.5 rounded-md bg-[#20242a] hover:bg-[#2a3039] border border-white/[0.08] text-[11.5px] text-[#a1aab7] hover:text-[#f1f5f9] btn-press focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+          aria-label="Global search (Ctrl+K)"
+          title="Search all menus (Ctrl+K)"
+        >
+          <Search size={12} />
+          <span className="hidden sm:inline">Search all...</span>
+          <kbd className="hidden md:inline text-[10px] font-mono text-[#707a88] pl-1">Ctrl+K</kbd>
+        </button>
         {!isNative && (
-          <span className="hidden md:inline text-[11px] text-[#707a88] mr-3 whitespace-nowrap">
+          <span className="hidden xl:inline text-[11px] text-[#707a88] mr-3 whitespace-nowrap">
             Made by: RJSP (Rodney Jan S. Parian)
           </span>
         )}

@@ -1051,6 +1051,14 @@ var RUNTIME_PACKAGES = [
     expectedExitCodes: [0, 1638, 3010]
   }
 ];
+var SOFTWARE_GROUPS = [
+  { id: "office", label: "Microsoft 365 Offline" },
+  { id: "browsers", label: "Web Browsers" },
+  { id: "utilities", label: "Utilities & PDF" },
+  { id: "media", label: "Media & Conferencing" },
+  { id: "dev", label: "Editors & Dev Tools" },
+  { id: "drivers", label: "Display Drivers" }
+];
 var SOFTWARE_PACKAGES = [
   {
     id: "m365-proplus-offline",
@@ -2352,11 +2360,93 @@ function isOfficialHttpsUrl(rawUrl) {
   }
 }
 
+// src/shared/features.ts
+var PACKAGE_BY_ID = new Map(ALL_CATALOG_PACKAGES.map((p) => [p.id, p]));
+function compareSemver(current, candidate) {
+  const parse = (raw) => {
+    const cleaned = raw.trim().replace(/^v/i, "");
+    const [core, pre = ""] = cleaned.split("-", 2);
+    const nums = core.split(".").map((n) => {
+      const parsed = Number.parseInt(n, 10);
+      return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+    });
+    return { nums: [nums[0] ?? 0, nums[1] ?? 0, nums[2] ?? 0], pre };
+  };
+  const a = parse(current);
+  const b = parse(candidate);
+  for (let i = 0; i < 3; i += 1) {
+    if (a.nums[i] !== b.nums[i]) return a.nums[i] < b.nums[i] ? -1 : 1;
+  }
+  if (a.pre === b.pre) return 0;
+  if (!a.pre && b.pre) return 1;
+  if (a.pre && !b.pre) return -1;
+  return a.pre.localeCompare(b.pre);
+}
+var SOFTWARE_GROUP_LABELS = new Map(SOFTWARE_GROUPS.map((g) => [g.id, g.label]));
+function parseManifestJson(raw) {
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.packages)) {
+      return { ok: false, error: 'Manifest JSON must contain a "packages" array.' };
+    }
+    const entries = [];
+    for (const item of parsed.packages) {
+      if (!item || typeof item !== "object") continue;
+      if (typeof item.packageId !== "string" || typeof item.fileName !== "string" || typeof item.sha256 !== "string") {
+        return { ok: false, error: "Each manifest entry requires packageId, fileName, and sha256 strings." };
+      }
+      if (typeof item.officialUrl === "string" && item.officialUrl && !isOfficialHttpsUrl(item.officialUrl)) {
+        return { ok: false, error: `Blocked non-official URL in manifest for "${item.packageId}".` };
+      }
+      entries.push({
+        packageId: item.packageId,
+        name: typeof item.name === "string" ? item.name : item.packageId,
+        version: typeof item.version === "string" ? item.version : "Unknown",
+        architecture: item.architecture === "x86" || item.architecture === "x64" || item.architecture === "arm64" ? item.architecture : "any",
+        fileName: item.fileName.split(/[/\\]/).filter(Boolean).pop() || item.packageId,
+        sizeBytes: typeof item.sizeBytes === "number" && item.sizeBytes >= 0 ? item.sizeBytes : 0,
+        sha256: item.sha256.trim().toLowerCase(),
+        officialUrl: typeof item.officialUrl === "string" ? item.officialUrl : "",
+        silentArgs: Array.isArray(item.silentArgs) ? item.silentArgs.filter((a) => typeof a === "string") : [],
+        installType: item.installType === "exe" || item.installType === "msi" || item.installType === "img" || item.installType === "dism" || item.installType === "check_only" || item.installType === "retired" ? item.installType : "exe",
+        verified: false,
+        downloadedAt: typeof item.downloadedAt === "string" ? item.downloadedAt : (/* @__PURE__ */ new Date()).toISOString()
+      });
+    }
+    return {
+      ok: true,
+      manifest: {
+        schemaVersion: typeof parsed.schemaVersion === "number" ? parsed.schemaVersion : 1,
+        appName: "RJSP AIO",
+        appVersion: typeof parsed.appVersion === "string" ? parsed.appVersion : "1.0.8",
+        createdAt: typeof parsed.createdAt === "string" ? parsed.createdAt : (/* @__PURE__ */ new Date()).toISOString(),
+        directory: typeof parsed.directory === "string" ? parsed.directory : "",
+        packages: entries
+      }
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "Invalid JSON file." };
+  }
+}
+
 // electron/main.ts
 var APP_ID = "com.rjsp.aio";
 var mainWindow = null;
 var cancelRequested = false;
+var pauseRequested = false;
 var skippedIds = /* @__PURE__ */ new Set();
+async function waitIfPaused(packageId) {
+  if (!pauseRequested) return;
+  sendInstallEvent({
+    packageId,
+    state: "paused",
+    progress: 0,
+    stageLabel: "Paused"
+  });
+  while (pauseRequested && !cancelRequested && !skippedIds.has(packageId)) {
+    await new Promise((r) => setTimeout(r, 200));
+  }
+}
 function isPortableRuntime() {
   if (process.env.PORTABLE_EXECUTABLE_DIR) return true;
   try {
@@ -2576,6 +2666,24 @@ async function downloadWithResumeAndProgress(url, targetPath, packageId) {
           out.destroy();
           throw new Error("Cancelled");
         }
+        if (pauseRequested) {
+          const pausedPct = totalBytes > 0 ? Math.min(99, Math.round(downloaded / totalBytes * 100)) : 50;
+          sendInstallEvent({
+            packageId,
+            state: "paused",
+            progress: pausedPct,
+            stageLabel: `Paused (${pausedPct}%)`,
+            downloadBytes: downloaded,
+            totalBytes: totalBytes || void 0
+          });
+          while (pauseRequested && !cancelRequested && !skippedIds.has(packageId)) {
+            await new Promise((r) => setTimeout(r, 200));
+          }
+          if (cancelRequested || skippedIds.has(packageId)) {
+            out.destroy();
+            throw new Error("Cancelled");
+          }
+        }
         const { done, value } = await reader.read();
         if (done) break;
         downloaded += value.byteLength;
@@ -2729,6 +2837,13 @@ function registerIpc() {
   });
   import_electron.ipcMain.handle("rjsp:cancel-queue", () => {
     cancelRequested = true;
+    pauseRequested = false;
+  });
+  import_electron.ipcMain.handle("rjsp:pause-queue", () => {
+    pauseRequested = true;
+  });
+  import_electron.ipcMain.handle("rjsp:resume-queue", () => {
+    pauseRequested = false;
   });
   import_electron.ipcMain.handle("rjsp:skip-package", (_e, packageId) => {
     skippedIds.add(String(packageId));
@@ -2737,6 +2852,7 @@ function registerIpc() {
     "rjsp:run-queue",
     async (_e, payload) => {
       cancelRequested = false;
+      pauseRequested = false;
       skippedIds.clear();
       const cacheDir = import_node_path.default.join(getDataRoot(), "cache");
       import_node_fs.default.mkdirSync(cacheDir, { recursive: true });
@@ -2757,6 +2873,7 @@ function registerIpc() {
         }
       }
       for (const id of payload.packageIds) {
+        await waitIfPaused(id);
         if (cancelRequested) {
           sendInstallEvent({ packageId: id, state: "cancelled", progress: 0, stageLabel: "Cancelled" });
           items.push({ packageId: id, name: id, version: "", architecture: "any", outcome: "Skipped", detail: "Cancelled by user" });
@@ -2951,7 +3068,7 @@ function registerIpc() {
         const manifest = {
           schemaVersion: 1,
           appName: "RJSP AIO",
-          appVersion: import_electron.app.getVersion() || "1.0.7",
+          appVersion: import_electron.app.getVersion() || "1.0.8",
           createdAt: (/* @__PURE__ */ new Date()).toISOString(),
           directory: targetDir,
           packages: Array.from(existingEntries.values())
@@ -2989,6 +3106,51 @@ function registerIpc() {
     return { ok: missing.length === 0 && corrupted.length === 0, manifest, missing, corrupted };
   });
   import_electron.ipcMain.handle(
+    "rjsp:import-offline-manifest",
+    async (_e, payload) => {
+      try {
+        const parsed = parseManifestJson(payload.raw);
+        if (!parsed.ok) {
+          return { ok: false, error: parsed.error };
+        }
+        const targetDir = payload.directory?.trim() || getOfflineRoot();
+        import_node_fs.default.mkdirSync(targetDir, { recursive: true });
+        const manifestPath = import_node_path.default.join(targetDir, "offline-manifest.json");
+        const mergedMap = /* @__PURE__ */ new Map();
+        if (import_node_fs.default.existsSync(manifestPath)) {
+          try {
+            const prev = JSON.parse(import_node_fs.default.readFileSync(manifestPath, "utf8"));
+            if (Array.isArray(prev.packages)) {
+              for (const p of prev.packages) mergedMap.set(p.packageId, p);
+            }
+          } catch {
+          }
+        }
+        for (const entry of parsed.manifest.packages) {
+          const target = import_node_path.default.join(targetDir, import_node_path.default.basename(entry.fileName));
+          let verified = false;
+          if (import_node_fs.default.existsSync(target) && entry.sha256) {
+            const actual = await computeSha256(target);
+            verified = actual.toLowerCase() === entry.sha256.toLowerCase();
+          }
+          mergedMap.set(entry.packageId, { ...entry, verified });
+        }
+        const nextManifest = {
+          schemaVersion: 1,
+          appName: "RJSP AIO",
+          appVersion: import_electron.app.getVersion() || "1.0.8",
+          createdAt: (/* @__PURE__ */ new Date()).toISOString(),
+          directory: targetDir,
+          packages: Array.from(mergedMap.values())
+        };
+        import_node_fs.default.writeFileSync(manifestPath, JSON.stringify(nextManifest, null, 2), "utf8");
+        return { ok: true, importedCount: parsed.manifest.packages.length, manifest: nextManifest };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : "Manifest import error" };
+      }
+    }
+  );
+  import_electron.ipcMain.handle(
     "rjsp:save-text-file",
     async (_e, payload) => {
       if (!mainWindow) return { ok: false };
@@ -3001,6 +3163,74 @@ function registerIpc() {
       return { ok: true, path: res.filePath };
     }
   );
+  import_electron.ipcMain.handle(
+    "rjsp:open-text-file",
+    async (_e, payload) => {
+      if (!mainWindow) return { ok: false };
+      const res = await import_electron.dialog.showOpenDialog(mainWindow, {
+        properties: ["openFile"],
+        filters: payload.filters
+      });
+      if (res.canceled || !res.filePaths[0]) return { ok: false };
+      try {
+        const content = import_node_fs.default.readFileSync(res.filePaths[0], "utf8");
+        return { ok: true, content, path: res.filePaths[0] };
+      } catch {
+        return { ok: false };
+      }
+    }
+  );
+  import_electron.ipcMain.handle("rjsp:check-updates", async () => {
+    const currentVersion = import_electron.app.getVersion() || "1.0.8";
+    const checkedAt = (/* @__PURE__ */ new Date()).toISOString();
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 7e3);
+    try {
+      const ghRes = await fetch("https://api.github.com/repos/RJSP1996/RJSP-AIO/releases/latest", {
+        headers: {
+          Accept: "application/vnd.github+json",
+          "User-Agent": `RJSP-AIO/${currentVersion}`
+        },
+        signal: ctrl.signal
+      });
+      clearTimeout(timer);
+      if (ghRes.status === 404) {
+        return {
+          currentVersion,
+          latestVersion: currentVersion,
+          updateAvailable: false,
+          releaseUrl: "https://github.com/RJSP1996/RJSP-AIO/releases",
+          checkedAt
+        };
+      }
+      if (!ghRes.ok) {
+        throw new Error(`GitHub API returned HTTP ${ghRes.status}`);
+      }
+      const data = await ghRes.json();
+      const latestRaw = (data.tag_name || "").trim();
+      const latestVersion = latestRaw.replace(/^v/i, "") || currentVersion;
+      const updateAvailable = Boolean(latestRaw) && compareSemver(currentVersion, latestRaw) < 0;
+      return {
+        currentVersion,
+        latestVersion,
+        updateAvailable,
+        releaseUrl: typeof data.html_url === "string" && data.html_url.startsWith("https://github.com/RJSP1996/RJSP-AIO/") ? data.html_url : "https://github.com/RJSP1996/RJSP-AIO/releases",
+        releaseName: typeof data.name === "string" ? data.name : latestRaw || `v${latestVersion}`,
+        publishedAt: typeof data.published_at === "string" ? data.published_at : void 0,
+        releaseNotes: typeof data.body === "string" ? data.body.slice(0, 600) : void 0,
+        checkedAt
+      };
+    } catch (err) {
+      clearTimeout(timer);
+      return {
+        currentVersion,
+        updateAvailable: false,
+        releaseUrl: "https://github.com/RJSP1996/RJSP-AIO/releases",
+        checkedAt,
+        error: err instanceof Error ? err.message : "Unable to reach GitHub Releases."
+      };
+    }
+  });
   import_electron.ipcMain.handle("rjsp:open-path", async (_e, targetPath) => {
     await import_electron.shell.openPath(targetPath);
   });

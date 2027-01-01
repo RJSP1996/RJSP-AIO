@@ -1,7 +1,7 @@
 {
   "name": "rjsp-runtime-installer",
   "private": true,
-  "version": "1.0.7",
+  "version": "1.0.8",
   "description": "RJSP AIO - Windows All-in-One Runtime Installer. Made by: RJSP (Rodney Jan S. Parian)",
   "author": "RJSP (Rodney Jan S. Parian)",
   "type": "module",
@@ -14,7 +14,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist dist-electron server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/shared/rules.test.ts"
+    "test": "tsx --test src/shared/rules.test.ts src/shared/features.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

@@ -6,8 +6,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { ALL_CATALOG_PACKAGES, resolvePackageUrl } from '../src/shared/catalog';
 import { isOfficialHttpsUrl } from '../src/shared/rules';
+import { compareSemver, parseManifestJson } from '../src/shared/features';
 import type {
   AppSettings,
+  AppUpdateInfo,
   DetectionRecord,
   InstallMode,
   InstallReport,
@@ -29,7 +31,21 @@ interface WindowState {
 const APP_ID = 'com.rjsp.aio';
 let mainWindow: BrowserWindow | null = null;
 let cancelRequested = false;
+let pauseRequested = false;
 const skippedIds = new Set<string>();
+
+async function waitIfPaused(packageId: string): Promise<void> {
+  if (!pauseRequested) return;
+  sendInstallEvent({
+    packageId,
+    state: 'paused',
+    progress: 0,
+    stageLabel: 'Paused',
+  });
+  while (pauseRequested && !cancelRequested && !skippedIds.has(packageId)) {
+    await new Promise((r) => setTimeout(r, 200));
+  }
+}
 
 function isPortableRuntime(): boolean {
   if (process.env.PORTABLE_EXECUTABLE_DIR) return true;
@@ -280,6 +296,24 @@ async function downloadWithResumeAndProgress(
           out.destroy();
           throw new Error('Cancelled');
         }
+        if (pauseRequested) {
+          const pausedPct = totalBytes > 0 ? Math.min(99, Math.round((downloaded / totalBytes) * 100)) : 50;
+          sendInstallEvent({
+            packageId,
+            state: 'paused',
+            progress: pausedPct,
+            stageLabel: `Paused (${pausedPct}%)`,
+            downloadBytes: downloaded,
+            totalBytes: totalBytes || undefined,
+          });
+          while (pauseRequested && !cancelRequested && !skippedIds.has(packageId)) {
+            await new Promise((r) => setTimeout(r, 200));
+          }
+          if (cancelRequested || skippedIds.has(packageId)) {
+            out.destroy();
+            throw new Error('Cancelled');
+          }
+        }
         const { done, value } = await reader.read();
         if (done) break;
         downloaded += value.byteLength;
@@ -445,6 +479,15 @@ function registerIpc(): void {
 
   ipcMain.handle('rjsp:cancel-queue', () => {
     cancelRequested = true;
+    pauseRequested = false;
+  });
+
+  ipcMain.handle('rjsp:pause-queue', () => {
+    pauseRequested = true;
+  });
+
+  ipcMain.handle('rjsp:resume-queue', () => {
+    pauseRequested = false;
   });
 
   ipcMain.handle('rjsp:skip-package', (_e, packageId: string) => {
@@ -463,6 +506,7 @@ function registerIpc(): void {
       }
     ): Promise<{ ok: boolean; report: InstallReport }> => {
       cancelRequested = false;
+      pauseRequested = false;
       skippedIds.clear();
       const cacheDir = path.join(getDataRoot(), 'cache');
       fs.mkdirSync(cacheDir, { recursive: true });
@@ -486,6 +530,7 @@ function registerIpc(): void {
       }
 
       for (const id of payload.packageIds) {
+        await waitIfPaused(id);
         if (cancelRequested) {
           sendInstallEvent({ packageId: id, state: 'cancelled', progress: 0, stageLabel: 'Cancelled' });
           items.push({ packageId: id, name: id, version: '', architecture: 'any', outcome: 'Skipped', detail: 'Cancelled by user' });
@@ -701,7 +746,7 @@ function registerIpc(): void {
         const manifest: OfflineManifest = {
           schemaVersion: 1,
           appName: 'RJSP AIO',
-          appVersion: app.getVersion() || '1.0.7',
+          appVersion: app.getVersion() || '1.0.8',
           createdAt: new Date().toISOString(),
           directory: targetDir,
           packages: Array.from(existingEntries.values()),
@@ -741,6 +786,53 @@ function registerIpc(): void {
   });
 
   ipcMain.handle(
+    'rjsp:import-offline-manifest',
+    async (_e, payload: { directory: string; raw: string }) => {
+      try {
+        const parsed = parseManifestJson(payload.raw);
+        if (!parsed.ok) {
+          return { ok: false, error: parsed.error };
+        }
+        const targetDir = payload.directory?.trim() || getOfflineRoot();
+        fs.mkdirSync(targetDir, { recursive: true });
+        const manifestPath = path.join(targetDir, 'offline-manifest.json');
+        const mergedMap = new Map<string, OfflineManifestEntry>();
+        if (fs.existsSync(manifestPath)) {
+          try {
+            const prev = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as OfflineManifest;
+            if (Array.isArray(prev.packages)) {
+              for (const p of prev.packages) mergedMap.set(p.packageId, p);
+            }
+          } catch {
+            // Replace invalid existing manifest
+          }
+        }
+        for (const entry of parsed.manifest.packages) {
+          const target = path.join(targetDir, path.basename(entry.fileName));
+          let verified = false;
+          if (fs.existsSync(target) && entry.sha256) {
+            const actual = await computeSha256(target);
+            verified = actual.toLowerCase() === entry.sha256.toLowerCase();
+          }
+          mergedMap.set(entry.packageId, { ...entry, verified });
+        }
+        const nextManifest: OfflineManifest = {
+          schemaVersion: 1,
+          appName: 'RJSP AIO',
+          appVersion: app.getVersion() || '1.0.8',
+          createdAt: new Date().toISOString(),
+          directory: targetDir,
+          packages: Array.from(mergedMap.values()),
+        };
+        fs.writeFileSync(manifestPath, JSON.stringify(nextManifest, null, 2), 'utf8');
+        return { ok: true, importedCount: parsed.manifest.packages.length, manifest: nextManifest };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : 'Manifest import error' };
+      }
+    }
+  );
+
+  ipcMain.handle(
     'rjsp:save-text-file',
     async (_e, payload: { defaultName: string; content: string; filters: Array<{ name: string; extensions: string[] }> }) => {
       if (!mainWindow) return { ok: false };
@@ -753,6 +845,85 @@ function registerIpc(): void {
       return { ok: true, path: res.filePath };
     }
   );
+
+  ipcMain.handle(
+    'rjsp:open-text-file',
+    async (_e, payload: { filters: Array<{ name: string; extensions: string[] }> }) => {
+      if (!mainWindow) return { ok: false };
+      const res = await dialog.showOpenDialog(mainWindow, {
+        properties: ['openFile'],
+        filters: payload.filters,
+      });
+      if (res.canceled || !res.filePaths[0]) return { ok: false };
+      try {
+        const content = fs.readFileSync(res.filePaths[0], 'utf8');
+        return { ok: true, content, path: res.filePaths[0] };
+      } catch {
+        return { ok: false };
+      }
+    }
+  );
+
+  ipcMain.handle('rjsp:check-updates', async (): Promise<AppUpdateInfo> => {
+    const currentVersion = app.getVersion() || '1.0.8';
+    const checkedAt = new Date().toISOString();
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 7000);
+    try {
+      const ghRes = await fetch('https://api.github.com/repos/RJSP1996/RJSP-AIO/releases/latest', {
+        headers: {
+          Accept: 'application/vnd.github+json',
+          'User-Agent': `RJSP-AIO/${currentVersion}`,
+        },
+        signal: ctrl.signal,
+      });
+      clearTimeout(timer);
+      if (ghRes.status === 404) {
+        return {
+          currentVersion,
+          latestVersion: currentVersion,
+          updateAvailable: false,
+          releaseUrl: 'https://github.com/RJSP1996/RJSP-AIO/releases',
+          checkedAt,
+        };
+      }
+      if (!ghRes.ok) {
+        throw new Error(`GitHub API returned HTTP ${ghRes.status}`);
+      }
+      const data = (await ghRes.json()) as {
+        tag_name?: string;
+        name?: string;
+        html_url?: string;
+        published_at?: string;
+        body?: string;
+      };
+      const latestRaw = (data.tag_name || '').trim();
+      const latestVersion = latestRaw.replace(/^v/i, '') || currentVersion;
+      const updateAvailable = Boolean(latestRaw) && compareSemver(currentVersion, latestRaw) < 0;
+      return {
+        currentVersion,
+        latestVersion,
+        updateAvailable,
+        releaseUrl:
+          typeof data.html_url === 'string' && data.html_url.startsWith('https://github.com/RJSP1996/RJSP-AIO/')
+            ? data.html_url
+            : 'https://github.com/RJSP1996/RJSP-AIO/releases',
+        releaseName: typeof data.name === 'string' ? data.name : latestRaw || `v${latestVersion}`,
+        publishedAt: typeof data.published_at === 'string' ? data.published_at : undefined,
+        releaseNotes: typeof data.body === 'string' ? data.body.slice(0, 600) : undefined,
+        checkedAt,
+      };
+    } catch (err) {
+      clearTimeout(timer);
+      return {
+        currentVersion,
+        updateAvailable: false,
+        releaseUrl: 'https://github.com/RJSP1996/RJSP-AIO/releases',
+        checkedAt,
+        error: err instanceof Error ? err.message : 'Unable to reach GitHub Releases.',
+      };
+    }
+  });
 
   ipcMain.handle('rjsp:open-path', async (_e, targetPath: string) => {
     await shell.openPath(targetPath);

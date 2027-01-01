@@ -12,10 +12,19 @@ import {
   Loader2,
   Check,
   Download,
+  LayoutGrid,
+  List,
+  MonitorCheck,
 } from 'lucide-react';
 import { SOFTWARE_GROUPS, SOFTWARE_PACKAGES } from '../shared/catalog';
+import {
+  getDriverMatchLevel,
+  getRecommendedGpuDriverId,
+  inferGpuVendor,
+} from '../shared/features';
 import { getEffectiveStatus } from '../shared/rules';
 import type {
+  CatalogViewMode,
   DetectionRecord,
   SoftwareGroup,
   SystemInfo,
@@ -38,6 +47,9 @@ interface SoftwaresViewProps {
   stagingPackageIds?: Set<string>;
   stagedPackageIds?: Set<string>;
   onQueueSelected: (ids: string[]) => void;
+  viewMode?: CatalogViewMode;
+  onChangeViewMode?: (mode: CatalogViewMode) => void;
+  initialGroup?: 'all' | SoftwareGroup;
 }
 
 function formatPackageSize(mb: number): string {
@@ -62,10 +74,22 @@ export const SoftwaresView = memo(function SoftwaresView({
   stagingPackageIds = new Set(),
   stagedPackageIds = new Set(),
   onQueueSelected,
+  viewMode = 'table',
+  onChangeViewMode,
+  initialGroup = 'all',
 }: SoftwaresViewProps) {
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
-  const [groupFilter, setGroupFilter] = useState<'all' | SoftwareGroup>('all');
+  const [groupFilter, setGroupFilter] = useState<'all' | SoftwareGroup>(initialGroup);
+
+  const detectedGpuVendor = useMemo(
+    () => inferGpuVendor(system?.gpuVendor, system?.gpuName),
+    [system?.gpuVendor, system?.gpuName]
+  );
+  const recommendedDriverId = useMemo(
+    () => getRecommendedGpuDriverId(system?.gpuVendor, system?.gpuName),
+    [system?.gpuVendor, system?.gpuName]
+  );
 
   const groupCounts = useMemo(() => {
     const map: Record<string, number> = {};
@@ -79,7 +103,7 @@ export const SoftwaresView = memo(function SoftwaresView({
 
   const filtered = useMemo(() => {
     const q = deferredSearch.trim().toLowerCase();
-    return SOFTWARE_PACKAGES.filter((pkg) => {
+    const list = SOFTWARE_PACKAGES.filter((pkg) => {
       if (groupFilter !== 'all' && pkg.softwareGroup !== groupFilter) return false;
       if (q) {
         const hay = `${pkg.name} ${pkg.version} ${pkg.vendor} ${pkg.description}`.toLowerCase();
@@ -87,7 +111,17 @@ export const SoftwaresView = memo(function SoftwaresView({
       }
       return true;
     });
-  }, [groupFilter, deferredSearch]);
+    if (groupFilter === 'drivers' && detectedGpuVendor) {
+      return [...list].sort((a, b) => {
+        const rank = (lvl: 'primary' | 'secondary' | null) => (lvl === 'primary' ? 0 : lvl === 'secondary' ? 1 : 2);
+        return (
+          rank(getDriverMatchLevel(a, system?.gpuVendor, system?.gpuName)) -
+          rank(getDriverMatchLevel(b, system?.gpuVendor, system?.gpuName))
+        );
+      });
+    }
+    return list;
+  }, [groupFilter, deferredSearch, detectedGpuVendor, system?.gpuVendor, system?.gpuName]);
 
   const filteredIds = useMemo(() => filtered.map((p) => p.id), [filtered]);
 
@@ -212,7 +246,17 @@ export const SoftwaresView = memo(function SoftwaresView({
           />
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          {groupFilter === 'drivers' && detectedGpuVendor && recommendedDriverId && (
+            <button
+              type="button"
+              onClick={() => onSelectMany([recommendedDriverId], true)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-emerald-300 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 rounded-md btn-press whitespace-nowrap"
+            >
+              <MonitorCheck size={13} />
+              <span>Select Matched {detectedGpuVendor.toUpperCase()}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onSelectMany(filteredIds, true)}
@@ -227,10 +271,160 @@ export const SoftwaresView = memo(function SoftwaresView({
           >
             Clear
           </button>
+          {onChangeViewMode && (
+            <div className="inline-flex items-center p-0.5 rounded-md bg-[#1b1e23] border border-white/[0.08]" role="group" aria-label="View layout">
+              <button
+                type="button"
+                onClick={() => onChangeViewMode('table')}
+                className={`inline-flex items-center justify-center w-7 h-7 rounded btn-press ${
+                  viewMode === 'table' ? 'bg-[var(--accent)] text-white' : 'text-[#8b95a5] hover:text-white'
+                }`}
+                aria-label="Table view"
+                aria-pressed={viewMode === 'table'}
+                title="Table view"
+              >
+                <List size={14} />
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeViewMode('grid')}
+                className={`inline-flex items-center justify-center w-7 h-7 rounded btn-press ${
+                  viewMode === 'grid' ? 'bg-[var(--accent)] text-white' : 'text-[#8b95a5] hover:text-white'
+                }`}
+                aria-label="Compact grid view"
+                aria-pressed={viewMode === 'grid'}
+                title="Compact grid view"
+              >
+                <LayoutGrid size={14} />
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Software Table */}
+      {/* Software Table or Compact Grid */}
+      {viewMode === 'grid' ? (
+        filtered.length === 0 ? (
+          <div className="rounded-lg bg-[#20242a] border border-white/[0.07] px-4 py-10 text-center text-xs text-[#8b95a5]">
+            No softwares match your search or category filter.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {filtered.map((pkg) => {
+              const status = system ? getEffectiveStatus(pkg, system, detections) : 'Not Scanned';
+              const selected = selectedIds.has(pkg.id);
+              const isStagingThis = stagingPackageIds.has(pkg.id);
+              const isStaged = stagedPackageIds.has(pkg.id);
+              const isCheckOnly = pkg.installType === 'check_only' || pkg.installType === 'retired';
+              const canServerStage = !isCheckOnly && (isNative || pkg.approxSizeMB <= 120);
+              const gpuMatch = system ? getDriverMatchLevel(pkg, system.gpuVendor, system.gpuName) : null;
+
+              return (
+                <div
+                  key={pkg.id}
+                  className={`rounded-lg bg-[#20242a] border p-3.5 flex flex-col gap-2.5 transition-colors ${
+                    gpuMatch === 'primary'
+                      ? 'border-emerald-500/45 bg-emerald-950/15'
+                      : gpuMatch === 'secondary'
+                      ? 'border-emerald-500/20'
+                      : selected
+                      ? 'border-[var(--accent)]/60'
+                      : 'border-white/[0.07] hover:border-white/[0.14]'
+                  }`}
+                >
+                  <div className="flex items-start gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => onToggleSelect(pkg.id)}
+                      className="text-[#8b95a5] hover:text-white mt-0.5 shrink-0"
+                      aria-label={`${selected ? 'Deselect' : 'Select'} ${pkg.name}`}
+                      aria-pressed={selected}
+                    >
+                      {selected ? (
+                        <CheckSquare size={15} className="text-[var(--accent)]" />
+                      ) : (
+                        <Square size={15} />
+                      )}
+                    </button>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-[13px] font-semibold text-[#f1f5f9] leading-snug truncate">
+                          {pkg.name}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 text-[11px] text-[#8b95a5] mt-0.5">
+                        <span className="truncate">{pkg.vendor}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono text-[#707a88]">{pkg.version}</span>
+                      </div>
+                    </div>
+                    <span className="text-[11px] font-mono tabular-nums text-[#a1aab7] shrink-0">
+                      {isCheckOnly ? 'Page' : formatPackageSize(pkg.approxSizeMB)}
+                    </span>
+                  </div>
+
+                  {gpuMatch && (
+                    <div className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-400">
+                      <MonitorCheck size={12} />
+                      <span>{gpuMatch === 'primary' ? 'Recommended for detected GPU' : 'Compatible GPU vendor'}</span>
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between gap-2 mt-auto pt-1 border-t border-white/[0.05]">
+                    <StatusLabel status={status} />
+                    <div className="flex items-center gap-1">
+                      {isCheckOnly ? (
+                        <a
+                          href={pkg.officialUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#2a3039] hover:bg-[var(--accent)] text-[11px] font-medium text-[#f1f5f9] btn-press"
+                        >
+                          <ExternalLink size={11} />
+                          <span>Vendor</span>
+                        </a>
+                      ) : (
+                        <>
+                          {canServerStage && (
+                            <button
+                              type="button"
+                              onClick={() => onStageOffline([pkg.id])}
+                              disabled={isStagingThis || stagingOffline}
+                              className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium border btn-press ${
+                                isStaged
+                                  ? 'bg-emerald-950/40 text-emerald-300 border-emerald-500/30'
+                                  : 'bg-[#2a3039] hover:bg-[#323944] text-[#e2e8f0] border-white/[0.07]'
+                              }`}
+                              title={isStaged ? 'Verified in offline storage' : 'Stage offline'}
+                            >
+                              {isStagingThis ? (
+                                <Loader2 size={11} className="animate-spin text-[var(--accent)]" />
+                              ) : isStaged ? (
+                                <Check size={11} className="text-emerald-400" />
+                              ) : (
+                                <HardDriveDownload size={11} />
+                              )}
+                              <span>{isStaged ? 'Staged' : 'Stage'}</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => onQueueSelected([pkg.id])}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#2a3039] hover:bg-[var(--accent)] text-[11px] font-medium text-[#f1f5f9] border border-white/[0.07] btn-press"
+                          >
+                            <ListPlus size={11} />
+                            <span>Queue</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )
+      ) : (
       <div className="rounded-lg bg-[#20242a] border border-white/[0.07] overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
@@ -264,9 +458,19 @@ export const SoftwaresView = memo(function SoftwaresView({
                   const isCheckOnly = pkg.installType === 'check_only' || pkg.installType === 'retired';
                   const canServerStage = !isCheckOnly && (isNative || pkg.approxSizeMB <= 120);
                   const isAmdCdn = pkg.officialUrl.startsWith('https://drivers.amd.com/');
+                  const gpuMatch = system ? getDriverMatchLevel(pkg, system.gpuVendor, system.gpuName) : null;
 
                   return (
-                    <tr key={pkg.id} className="hover:bg-white/[0.03] transition-colors">
+                    <tr
+                      key={pkg.id}
+                      className={`hover:bg-white/[0.03] transition-colors ${
+                        gpuMatch === 'primary'
+                          ? 'bg-emerald-950/20 shadow-[inset_3px_0_0_#10b981]'
+                          : gpuMatch === 'secondary'
+                          ? 'shadow-[inset_2px_0_0_rgba(16,185,129,0.4)]'
+                          : ''
+                      }`}
+                    >
                       <td className="px-3.5 py-3 align-top">
                         <button
                           type="button"
@@ -291,6 +495,12 @@ export const SoftwaresView = memo(function SoftwaresView({
                           <span className="text-[11px] font-mono text-[#707a88]">
                             .{pkg.installType}
                           </span>
+                          {gpuMatch === 'primary' && (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-400">
+                              <MonitorCheck size={12} />
+                              <span>Matched GPU</span>
+                            </span>
+                          )}
                         </div>
                         <p className="text-xs text-[#8b95a5] mt-0.5 leading-relaxed">
                           {pkg.description}
@@ -426,6 +636,7 @@ export const SoftwaresView = memo(function SoftwaresView({
           </table>
         </div>
       </div>
+      )}
     </div>
   );
 });

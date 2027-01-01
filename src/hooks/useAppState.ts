@@ -5,11 +5,19 @@ import {
   generatePowerShellScript,
   getEffectiveStatus,
 } from '../shared/rules';
+import {
+  BUILT_IN_PRESETS,
+  parseManifestJson,
+  parsePresetsJson,
+  resolvePresetPackageIds,
+} from '../shared/features';
 import type {
   AppSettings,
+  AppUpdateInfo,
   BuildKitFileInfo,
   DetectionRecord,
   InstallMode,
+  InstallPreset,
   InstallReport,
   LogEntry,
   LogLevel,
@@ -21,6 +29,7 @@ import type {
 } from '../shared/types';
 
 const SETTINGS_KEY = 'rjsp_aio_settings_v1';
+const PRESETS_KEY = 'rjsp_aio_presets_v1';
 
 const DEFAULT_SETTINGS: AppSettings = {
   accentTheme: 'blue',
@@ -31,7 +40,27 @@ const DEFAULT_SETTINGS: AppSettings = {
   autoRebootAllowed: false,
   offlineDirectory: 'C:\\ProgramData\\RJSP-AIO\\offline',
   includeOptionalInFull: true,
+  catalogViewMode: 'table',
 };
+
+function loadCustomPresets(): InstallPreset[] {
+  try {
+    const raw = localStorage.getItem(PRESETS_KEY);
+    if (!raw) return [];
+    const parsed = parsePresetsJson(raw);
+    return parsed.ok ? parsed.presets : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveCustomPresets(presets: InstallPreset[]): void {
+  try {
+    localStorage.setItem(PRESETS_KEY, JSON.stringify(presets));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 function nowTime(): string {
   return new Date().toTimeString().slice(0, 8);
@@ -71,6 +100,10 @@ export function useAppState() {
   const [queue, setQueue] = useState<QueueItem[]>([]);
   const [skippedNotes, setSkippedNotes] = useState<Array<{ id: string; name: string; reason: string }>>([]);
   const [isRunningQueue, setIsRunningQueue] = useState(false);
+  const [isPausedQueue, setIsPausedQueue] = useState(false);
+  const [customPresets, setCustomPresets] = useState<InstallPreset[]>(() => loadCustomPresets());
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [probeResults, setProbeResults] = useState<Record<string, UrlProbeResult>>({});
   const [probing, setProbing] = useState(false);
@@ -83,6 +116,8 @@ export function useAppState() {
   const [lastReport, setLastReport] = useState<InstallReport | null>(null);
   const [generatedScript, setGeneratedScript] = useState<string>('');
   const logSeq = useRef(0);
+
+  const allPresets = useMemo(() => [...BUILT_IN_PRESETS, ...customPresets], [customPresets]);
 
   const stagedPackageIds = useMemo(() => {
     if (!offlineManifest?.packages) return new Set<string>();
@@ -181,11 +216,56 @@ export function useAppState() {
     }
   }, []);
 
+  const checkForAppUpdates = useCallback(
+    async (silent = false) => {
+      setCheckingUpdate(true);
+      try {
+        let info: AppUpdateInfo;
+        if (window.rjspNative?.checkForUpdates) {
+          info = await window.rjspNative.checkForUpdates();
+        } else {
+          const res = await fetch('/api/updates/check');
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          info = (await res.json()) as AppUpdateInfo;
+        }
+        setUpdateInfo(info);
+        if (!silent) {
+          if (info.error) {
+            addLog('warn', `Update check failed: ${info.error}`);
+            setToastMessage({ type: 'error', text: `Update check failed: ${info.error}` });
+          } else if (info.updateAvailable) {
+            addLog('success', `Update available: RJSP AIO v${info.latestVersion} (current v${info.currentVersion}).`);
+            setToastMessage({ type: 'info', text: `RJSP AIO v${info.latestVersion} is available on GitHub Releases.` });
+          } else {
+            addLog('info', `RJSP AIO v${info.currentVersion} is up to date.`);
+            setToastMessage({ type: 'success', text: `You are on the latest version (v${info.currentVersion}).` });
+          }
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to check for updates.';
+        setUpdateInfo({
+          currentVersion: typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.8',
+          updateAvailable: false,
+          checkedAt: new Date().toISOString(),
+          error: msg,
+        });
+        if (!silent) {
+          addLog('warn', `Update check failed: ${msg}`);
+          setToastMessage({ type: 'error', text: msg });
+        }
+      } finally {
+        setCheckingUpdate(false);
+      }
+    },
+    [addLog]
+  );
+
   useEffect(() => {
     void refreshSystem();
     void refreshOfflineStatus();
     void refreshBuildKit();
-  }, [refreshSystem, refreshOfflineStatus, refreshBuildKit]);
+    void checkForAppUpdates(true);
+  }, [refreshSystem, refreshOfflineStatus, refreshBuildKit, checkForAppUpdates]);
 
   useEffect(() => {
     if (!window.rjspNative) return;
@@ -365,10 +445,49 @@ export function useAppState() {
       addLog('warn', 'Cancellation requested for active installation queue.');
     }
     setQueue((prev) =>
-      prev.map((q) => (q.state === 'pending' || q.state === 'planned' ? { ...q, state: 'cancelled', stageLabel: 'Cancelled' } : q))
+      prev.map((q) =>
+        q.state === 'pending' || q.state === 'planned' || q.state === 'paused'
+          ? { ...q, state: 'cancelled', stageLabel: 'Cancelled' }
+          : q
+      )
     );
     setIsRunningQueue(false);
+    setIsPausedQueue(false);
   }, [isRunningQueue, addLog]);
+
+  const pauseQueue = useCallback(async () => {
+    if (window.rjspNative) {
+      await window.rjspNative.pauseQueue();
+    }
+    setIsPausedQueue(true);
+    setQueue((prev) =>
+      prev.map((q) =>
+        q.state === 'downloading' || q.state === 'pending' || q.state === 'planned'
+          ? { ...q, state: 'paused', stageLabel: q.progress > 0 ? `Paused (${q.progress}%)` : 'Paused' }
+          : q
+      )
+    );
+    addLog('info', 'Queue paused.');
+  }, [addLog]);
+
+  const resumeQueue = useCallback(async () => {
+    if (window.rjspNative) {
+      await window.rjspNative.resumeQueue();
+    }
+    setIsPausedQueue(false);
+    setQueue((prev) =>
+      prev.map((q) =>
+        q.state === 'paused'
+          ? {
+              ...q,
+              state: window.rjspNative ? 'pending' : 'planned',
+              stageLabel: window.rjspNative ? 'Resuming...' : 'Planned (Windows script / native run ready)',
+            }
+          : q
+      )
+    );
+    addLog('info', 'Queue resumed.');
+  }, [addLog]);
 
   const skipQueueItem = useCallback(
     async (packageId: string) => {
@@ -381,6 +500,188 @@ export function useAppState() {
       addLog('warn', `Skipped package: ${packageId}`, packageId);
     },
     [isRunningQueue, addLog]
+  );
+
+  const removeQueueItem = useCallback(
+    (packageId: string) => {
+      setQueue((prev) => {
+        const next = prev.filter((q) => q.packageId !== packageId);
+        const pkgs = next
+          .map((q) => ALL_CATALOG_PACKAGES.find((p) => p.id === q.packageId))
+          .filter((p): p is NonNullable<typeof p> => Boolean(p));
+        setGeneratedScript(
+          generatePowerShellScript({
+            packages: pkgs,
+            javaDistribution: settings.javaDistribution,
+            settings,
+            mode: activeMode,
+          })
+        );
+        return next;
+      });
+      addLog('info', `Removed ${packageId} from queue.`, packageId);
+    },
+    [settings, activeMode, addLog]
+  );
+
+  const clearCompletedQueue = useCallback(() => {
+    setQueue((prev) => {
+      const next = prev.filter((q) => q.state !== 'completed' && q.state !== 'skipped' && q.state !== 'cancelled');
+      const pkgs = next
+        .map((q) => ALL_CATALOG_PACKAGES.find((p) => p.id === q.packageId))
+        .filter((p): p is NonNullable<typeof p> => Boolean(p));
+      setGeneratedScript(
+        generatePowerShellScript({
+          packages: pkgs,
+          javaDistribution: settings.javaDistribution,
+          settings,
+          mode: activeMode,
+        })
+      );
+      return next;
+    });
+    addLog('info', 'Cleared completed, skipped, and cancelled items from queue.');
+  }, [settings, activeMode, addLog]);
+
+  const retryQueueItems = useCallback(
+    async (packageIds: string[]) => {
+      if (packageIds.length === 0) return;
+      const targetSet = new Set(packageIds);
+      setQueue((prev) =>
+        prev.map((q) =>
+          targetSet.has(q.packageId)
+            ? {
+                ...q,
+                state: window.rjspNative ? 'pending' : 'planned',
+                progress: 0,
+                stageLabel: window.rjspNative ? 'Queued for retry' : 'Planned for retry',
+                message: undefined,
+                exitCode: undefined,
+              }
+            : q
+        )
+      );
+      addLog('info', `Queued ${packageIds.length} item(s) for retry.`);
+      if (window.rjspNative && !isRunningQueue) {
+        setIsRunningQueue(true);
+        setIsPausedQueue(false);
+        try {
+          const res = await window.rjspNative.runQueue({
+            packageIds,
+            mode: activeMode,
+            settings,
+            javaDistribution: settings.javaDistribution,
+          });
+          setLastReport(res.report);
+          await refreshSystem();
+        } catch (err) {
+          addLog('error', `Retry error: ${err instanceof Error ? err.message : 'Unknown error'}`);
+        } finally {
+          setIsRunningQueue(false);
+        }
+      }
+    },
+    [isRunningQueue, activeMode, settings, addLog, refreshSystem]
+  );
+
+  const savePreset = useCallback(
+    (input: { name: string; description: string; packageIds: string[]; includeMatchingGpuDriver?: boolean }) => {
+      const cleanName = input.name.trim();
+      const validIds = Array.from(new Set(input.packageIds));
+      if (!cleanName || validIds.length === 0) {
+        setToastMessage({ type: 'error', text: 'Enter a preset name and select at least one package.' });
+        return null;
+      }
+      const preset: InstallPreset = {
+        id: `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: cleanName.slice(0, 64),
+        description: input.description.trim().slice(0, 180) || `${validIds.length} saved package(s)`,
+        builtIn: false,
+        packageIds: validIds,
+        includeMatchingGpuDriver: Boolean(input.includeMatchingGpuDriver),
+        createdAt: new Date().toISOString(),
+      };
+      setCustomPresets((prev) => {
+        const next = [...prev, preset];
+        saveCustomPresets(next);
+        return next;
+      });
+      addLog('success', `Saved preset "${preset.name}" (${validIds.length} packages).`);
+      setToastMessage({ type: 'success', text: `Saved preset "${preset.name}".` });
+      return preset;
+    },
+    [addLog]
+  );
+
+  const deletePreset = useCallback(
+    (presetId: string) => {
+      setCustomPresets((prev) => {
+        const next = prev.filter((p) => p.id !== presetId);
+        saveCustomPresets(next);
+        return next;
+      });
+      addLog('info', `Deleted custom preset ${presetId}.`);
+    },
+    [addLog]
+  );
+
+  const renamePreset = useCallback(
+    (presetId: string, nextName: string) => {
+      const trimmed = nextName.trim();
+      if (!trimmed) return;
+      setCustomPresets((prev) => {
+        const next = prev.map((p) => (p.id === presetId ? { ...p, name: trimmed.slice(0, 64) } : p));
+        saveCustomPresets(next);
+        return next;
+      });
+    },
+    []
+  );
+
+  const exportPresets = useCallback(async () => {
+    const content = JSON.stringify(customPresets, null, 2);
+    if (window.rjspNative) {
+      const res = await window.rjspNative.saveTextFile({
+        defaultName: 'rjsp-aio-presets.json',
+        content,
+        filters: [{ name: 'JSON Presets', extensions: ['json'] }],
+      });
+      if (res.ok) setToastMessage({ type: 'success', text: 'Exported custom presets.' });
+      return;
+    }
+    triggerBrowserDownload('rjsp-aio-presets.json', content, 'application/json;charset=utf-8');
+    setToastMessage({ type: 'success', text: 'Downloaded rjsp-aio-presets.json.' });
+  }, [customPresets]);
+
+  const importPresets = useCallback(
+    (raw: string) => {
+      const parsed = parsePresetsJson(raw);
+      if (!parsed.ok) {
+        setToastMessage({ type: 'error', text: parsed.error });
+        addLog('error', `Preset import failed: ${parsed.error}`);
+        return { ok: false, error: parsed.error };
+      }
+      setCustomPresets((prev) => {
+        const next = [...prev, ...parsed.presets];
+        saveCustomPresets(next);
+        return next;
+      });
+      addLog('success', `Imported ${parsed.presets.length} custom preset(s).`);
+      setToastMessage({ type: 'success', text: `Imported ${parsed.presets.length} preset(s).` });
+      return { ok: true, count: parsed.presets.length };
+    },
+    [addLog]
+  );
+
+  const loadPresetSelection = useCallback(
+    (preset: InstallPreset) => {
+      const ids = resolvePresetPackageIds(preset, system);
+      setSelectedIds(new Set(ids));
+      addLog('info', `Loaded preset "${preset.name}" (${ids.length} packages selected).`);
+      setToastMessage({ type: 'success', text: `Loaded "${preset.name}" (${ids.length} selected).` });
+      return ids;
+    },
+    [system, addLog]
   );
 
   const verifyOfficialUrls = useCallback(
@@ -550,6 +851,82 @@ export function useAppState() {
     [addLog]
   );
 
+  const exportOfflineManifest = useCallback(async () => {
+    const manifestToSave: OfflineManifest = offlineManifest ?? {
+      schemaVersion: 1,
+      appName: 'RJSP AIO',
+      appVersion: typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.8',
+      createdAt: new Date().toISOString(),
+      directory: settings.offlineDirectory || offlineDir,
+      packages: [],
+    };
+    const jsonText = JSON.stringify(manifestToSave, null, 2);
+    if (window.rjspNative) {
+      const res = await window.rjspNative.saveTextFile({
+        defaultName: 'rjsp-aio-offline-manifest.json',
+        content: jsonText,
+        filters: [{ name: 'Offline Manifest JSON', extensions: ['json'] }],
+      });
+      if (res.ok) {
+        addLog('success', `Exported offline manifest to ${res.path ?? 'selected file'}.`);
+        setToastMessage({ type: 'success', text: 'Offline manifest exported.' });
+      }
+      return;
+    }
+    triggerBrowserDownload('rjsp-aio-offline-manifest.json', jsonText, 'application/json;charset=utf-8');
+    addLog('success', 'Exported rjsp-aio-offline-manifest.json.');
+    setToastMessage({ type: 'success', text: 'Downloaded rjsp-aio-offline-manifest.json.' });
+  }, [offlineManifest, settings.offlineDirectory, offlineDir, addLog]);
+
+  const importOfflineManifest = useCallback(
+    async (raw: string) => {
+      try {
+        if (window.rjspNative?.importOfflineManifest) {
+          const res = await window.rjspNative.importOfflineManifest({
+            directory: settings.offlineDirectory || offlineDir,
+            raw,
+          });
+          if (!res.ok) {
+            setToastMessage({ type: 'error', text: res.error ?? 'Failed to import manifest.' });
+            return { ok: false, error: res.error };
+          }
+          if (res.manifest) setOfflineManifest(res.manifest);
+          addLog('success', `Imported ${res.importedCount ?? 0} entry/entries from offline manifest.`);
+          setToastMessage({ type: 'success', text: `Imported ${res.importedCount ?? 0} manifest package(s).` });
+          return { ok: true, count: res.importedCount ?? 0 };
+        }
+
+        const res = await fetch('/api/offline/manifest/import', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ raw }),
+        });
+        const data = (await res.json()) as {
+          ok: boolean;
+          importedCount?: number;
+          manifest?: OfflineManifest;
+          error?: string;
+        };
+        if (!res.ok || !data.ok) {
+          const msg = data.error ?? `HTTP ${res.status}`;
+          setToastMessage({ type: 'error', text: msg });
+          addLog('error', `Manifest import failed: ${msg}`);
+          return { ok: false, error: msg };
+        }
+        if (data.manifest) setOfflineManifest(data.manifest);
+        addLog('success', `Imported ${data.importedCount ?? 0} entry/entries from offline manifest.`);
+        setToastMessage({ type: 'success', text: `Imported ${data.importedCount ?? 0} manifest package(s).` });
+        return { ok: true, count: data.importedCount ?? 0 };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Invalid manifest JSON.';
+        setToastMessage({ type: 'error', text: msg });
+        addLog('error', `Manifest import failed: ${msg}`);
+        return { ok: false, error: msg };
+      }
+    },
+    [settings.offlineDirectory, offlineDir, addLog]
+  );
+
   const importSystemScanJson = useCallback(
     (jsonText: string) => {
       try {
@@ -647,10 +1024,27 @@ export function useAppState() {
     queue,
     skippedNotes,
     isRunningQueue,
+    isPausedQueue,
     planMode,
     executeNativeQueue,
     cancelQueue,
+    pauseQueue,
+    resumeQueue,
     skipQueueItem,
+    removeQueueItem,
+    clearCompletedQueue,
+    retryQueueItems,
+    allPresets,
+    customPresets,
+    savePreset,
+    deletePreset,
+    renamePreset,
+    exportPresets,
+    importPresets,
+    loadPresetSelection,
+    updateInfo,
+    checkingUpdate,
+    checkForAppUpdates,
     logs,
     addLog,
     clearLogs,
@@ -667,6 +1061,8 @@ export function useAppState() {
     stageOfflinePackages,
     verifyOfflineCollection,
     removeOfflinePackage,
+    exportOfflineManifest,
+    importOfflineManifest,
     refreshOfflineStatus,
     buildKitFiles,
     lastReport,

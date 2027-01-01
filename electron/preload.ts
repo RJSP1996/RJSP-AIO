@@ -19,6 +19,8 @@ const api: RJSPNativeAPI = {
   selectDirectory: () => ipcRenderer.invoke('rjsp:select-directory'),
   runQueue: (payload) => ipcRenderer.invoke('rjsp:run-queue', payload),
   cancelQueue: () => ipcRenderer.invoke('rjsp:cancel-queue'),
+  pauseQueue: () => ipcRenderer.invoke('rjsp:pause-queue'),
+  resumeQueue: () => ipcRenderer.invoke('rjsp:resume-queue'),
   skipCurrentPackage: (packageId) => ipcRenderer.invoke('rjsp:skip-package', packageId),
   onInstallEvent: (cb: (event: NativeInstallEvent) => void) => {
     const handler = (_e: Electron.IpcRendererEvent, evt: NativeInstallEvent) => cb(evt);
@@ -27,7 +29,10 @@ const api: RJSPNativeAPI = {
   },
   downloadOfflineCollection: (payload) => ipcRenderer.invoke('rjsp:download-offline', payload),
   verifyOfflineDirectory: (directory) => ipcRenderer.invoke('rjsp:verify-offline', directory),
+  importOfflineManifest: (payload) => ipcRenderer.invoke('rjsp:import-offline-manifest', payload),
   saveTextFile: (payload) => ipcRenderer.invoke('rjsp:save-text-file', payload),
+  openTextFile: (payload) => ipcRenderer.invoke('rjsp:open-text-file', payload),
+  checkForUpdates: () => ipcRenderer.invoke('rjsp:check-updates'),
   openPath: (targetPath) => ipcRenderer.invoke('rjsp:open-path', targetPath),
 };
 

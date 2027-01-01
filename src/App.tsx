@@ -1,12 +1,20 @@
-import { Suspense, lazy, useCallback, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { CheckCircle2, AlertCircle, Info, Loader2, X } from 'lucide-react';
 import { TitleBar } from './components/TitleBar';
 import { Sidebar } from './components/Sidebar';
 import { DashboardView } from './components/DashboardView';
 import { LogPanel } from './components/LogPanel';
 import { ConfirmModal } from './components/ConfirmModal';
+import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { useAppState } from './hooks/useAppState';
-import type { InstallMode, NavSection, RuntimeCategoryId } from './shared/types';
+import type {
+  CatalogViewMode,
+  InstallMode,
+  InstallPreset,
+  NavSection,
+  RuntimeCategoryId,
+  SoftwareGroup,
+} from './shared/types';
 
 const CategoryView = lazy(() =>
   import('./components/CategoryView').then((m) => ({ default: m.CategoryView }))
@@ -49,11 +57,36 @@ const CATEGORY_IDS: ReadonlySet<string> = new Set([
 export default function App() {
   const state = useAppState();
   const [activeSection, setActiveSection] = useState<NavSection>('dashboard');
+  const [softwaresInitialGroup, setSoftwaresInitialGroup] = useState<'all' | SoftwareGroup>('all');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [logExpanded, setLogExpanded] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [noticeModal, setNoticeModal] = useState<{ title: string; description: string } | null>(null);
 
   const isNative = Boolean(window.rjspNative?.isNative) || state.system?.executionEnv === 'windows-native';
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const handleSelectSection = useCallback((section: NavSection) => {
+    if (section === 'softwares') {
+      setSoftwaresInitialGroup('all');
+    }
+    setActiveSection(section);
+  }, []);
+
+  const handleOpenMatchedDrivers = useCallback(() => {
+    setSoftwaresInitialGroup('drivers');
+    setActiveSection('softwares');
+  }, []);
 
   const handleStartMode = useCallback(
     (mode: InstallMode) => {
@@ -75,6 +108,48 @@ export default function App() {
       setLogExpanded(true);
     },
     [state.planMode]
+  );
+
+  const handleApplyPreset = useCallback(
+    (preset: InstallPreset, queueImmediately: boolean) => {
+      const ids = state.loadPresetSelection(preset);
+      if (queueImmediately && ids.length > 0) {
+        state.planMode('custom', ids);
+        setActiveSection('queue');
+        setLogExpanded(true);
+      }
+    },
+    [state.loadPresetSelection, state.planMode]
+  );
+
+  const handleSaveCurrentAsPreset = useCallback(
+    (input: { name: string; description: string; includeMatchingGpuDriver: boolean }) => {
+      state.savePreset({
+        name: input.name,
+        description: input.description,
+        packageIds: Array.from(state.selectedIds),
+        includeMatchingGpuDriver: input.includeMatchingGpuDriver,
+      });
+    },
+    [state.savePreset, state.selectedIds]
+  );
+
+  const handleSaveQueueAsPreset = useCallback(
+    (name: string) => {
+      state.savePreset({
+        name,
+        description: `${state.queue.length} package(s) saved from queue`,
+        packageIds: state.queue.map((q) => q.packageId),
+      });
+    },
+    [state.savePreset, state.queue]
+  );
+
+  const handleChangeViewMode = useCallback(
+    (mode: CatalogViewMode) => {
+      state.updateSettings({ catalogViewMode: mode });
+    },
+    [state.updateSettings]
   );
 
   const handleRequestAdmin = useCallback(async () => {
@@ -105,10 +180,14 @@ export default function App() {
   const toggleMobileNav = useCallback(() => setMobileNavOpen((v) => !v), []);
   const closeMobileNav = useCallback(() => setMobileNavOpen(false), []);
   const toggleLogExpand = useCallback(() => setLogExpanded((v) => !v), []);
+  const openSearch = useCallback(() => setSearchOpen(true), []);
+  const closeSearch = useCallback(() => setSearchOpen(false), []);
   const handleWindowFeedback = useCallback(
     (msg: string) => setNoticeModal({ title: 'Native Window Control', description: msg }),
     []
   );
+
+  const catalogViewMode = state.settings.catalogViewMode ?? 'table';
 
   return (
     <div className="h-screen w-screen flex flex-col overflow-hidden bg-[#16181c] text-[#f1f5f9]">
@@ -116,18 +195,20 @@ export default function App() {
         executionEnv={state.system?.executionEnv ?? 'web-preview'}
         onToggleMobileNav={toggleMobileNav}
         onWindowActionFeedback={handleWindowFeedback}
+        onOpenSearch={openSearch}
       />
 
       <div className="flex-1 flex min-h-0 overflow-hidden">
         <Sidebar
           activeSection={activeSection}
-          onSelect={setActiveSection}
+          onSelect={handleSelectSection}
           selectedCount={state.selectedIds.size}
           queueCount={state.queue.length}
           categoryCounts={state.categoryCounts}
           mobileOpen={mobileNavOpen}
           onCloseMobile={closeMobileNav}
           isNative={isNative}
+          updateAvailable={Boolean(state.updateInfo?.updateAvailable)}
         />
 
         <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden relative">
@@ -161,103 +242,129 @@ export default function App() {
                 summaryStats={state.summaryStats}
                 onRefreshSystem={() => void state.refreshSystem()}
                 onStartMode={handleStartMode}
-                onOpenSection={setActiveSection}
+                onOpenSection={handleSelectSection}
                 onRequestAdmin={() => void handleRequestAdmin()}
                 selectedCount={state.selectedIds.size}
+                presets={state.allPresets}
+                customPresetsCount={state.customPresets.length}
+                onApplyPreset={handleApplyPreset}
+                onSaveCurrentAsPreset={handleSaveCurrentAsPreset}
+                onDeletePreset={state.deletePreset}
+                onExportPresets={() => void state.exportPresets()}
+                onImportPresets={state.importPresets}
+                onOpenMatchedDrivers={handleOpenMatchedDrivers}
               />
             )}
 
             <Suspense fallback={<ViewFallback />}>
               {CATEGORY_IDS.has(activeSection) && (
-              <CategoryView
-                categoryId={activeSection as RuntimeCategoryId}
-                system={state.system}
-                detections={state.detections}
-                selectedIds={state.selectedIds}
-                onToggleSelect={state.togglePackageSelection}
-                onSelectCategoryAll={state.setCategorySelection}
-                javaDistribution={state.settings.javaDistribution}
-                onChangeJavaDistribution={(distro) => state.updateSettings({ javaDistribution: distro })}
-                probeResults={state.probeResults}
-                probing={state.probing}
-                onVerifyUrls={(ids) => void state.verifyOfficialUrls(ids)}
-                onStageOffline={(ids) => void state.stageOfflinePackages(ids)}
-                stagingOffline={state.stagingOffline}
-                stagingPackageIds={state.stagingPackageIds}
-                stagedPackageIds={state.stagedPackageIds}
-                onQueueSelected={handleQueueSelected}
-              />
-            )}
+                <CategoryView
+                  categoryId={activeSection as RuntimeCategoryId}
+                  system={state.system}
+                  detections={state.detections}
+                  selectedIds={state.selectedIds}
+                  onToggleSelect={state.togglePackageSelection}
+                  onSelectCategoryAll={state.setCategorySelection}
+                  javaDistribution={state.settings.javaDistribution}
+                  onChangeJavaDistribution={(distro) => state.updateSettings({ javaDistribution: distro })}
+                  probeResults={state.probeResults}
+                  probing={state.probing}
+                  onVerifyUrls={(ids) => void state.verifyOfficialUrls(ids)}
+                  onStageOffline={(ids) => void state.stageOfflinePackages(ids)}
+                  stagingOffline={state.stagingOffline}
+                  stagingPackageIds={state.stagingPackageIds}
+                  stagedPackageIds={state.stagedPackageIds}
+                  onQueueSelected={handleQueueSelected}
+                  viewMode={catalogViewMode}
+                  onChangeViewMode={handleChangeViewMode}
+                />
+              )}
 
-            {activeSection === 'softwares' && (
-              <SoftwaresView
-                isNative={isNative}
-                system={state.system}
-                detections={state.detections}
-                selectedIds={state.selectedIds}
-                onToggleSelect={state.togglePackageSelection}
-                onSelectMany={state.setIdsSelection}
-                probeResults={state.probeResults}
-                probing={state.probing}
-                onVerifyUrls={(ids) => void state.verifyOfficialUrls(ids)}
-                onStageOffline={(ids) => void state.stageOfflinePackages(ids)}
-                stagingOffline={state.stagingOffline}
-                stagingPackageIds={state.stagingPackageIds}
-                stagedPackageIds={state.stagedPackageIds}
-                onQueueSelected={handleQueueSelected}
-              />
-            )}
+              {activeSection === 'softwares' && (
+                <SoftwaresView
+                  key={softwaresInitialGroup}
+                  isNative={isNative}
+                  system={state.system}
+                  detections={state.detections}
+                  selectedIds={state.selectedIds}
+                  onToggleSelect={state.togglePackageSelection}
+                  onSelectMany={state.setIdsSelection}
+                  probeResults={state.probeResults}
+                  probing={state.probing}
+                  onVerifyUrls={(ids) => void state.verifyOfficialUrls(ids)}
+                  onStageOffline={(ids) => void state.stageOfflinePackages(ids)}
+                  stagingOffline={state.stagingOffline}
+                  stagingPackageIds={state.stagingPackageIds}
+                  stagedPackageIds={state.stagedPackageIds}
+                  onQueueSelected={handleQueueSelected}
+                  viewMode={catalogViewMode}
+                  onChangeViewMode={handleChangeViewMode}
+                  initialGroup={softwaresInitialGroup}
+                />
+              )}
 
-            {activeSection === 'queue' && (
-              <QueueView
-                isNative={isNative}
-                activeMode={state.activeMode}
-                queue={state.queue}
-                skippedNotes={state.skippedNotes}
-                isRunning={state.isRunningQueue}
-                generatedScript={state.generatedScript}
-                probeResults={state.probeResults}
-                probing={state.probing}
-                onExecute={() => void handleExecuteQueue()}
-                onCancel={() => void state.cancelQueue()}
-                onSkipItem={(id) => void state.skipQueueItem(id)}
-                onVerifyQueueUrls={(ids) => void state.verifyOfficialUrls(ids)}
-                onStageQueueOffline={(ids) => void state.stageOfflinePackages(ids)}
-                stagingOffline={state.stagingOffline}
-                stagingPackageIds={state.stagingPackageIds}
-                stagedPackageIds={state.stagedPackageIds}
-                onPlanExpress={() => handleStartMode('express')}
-              />
-            )}
+              {activeSection === 'queue' && (
+                <QueueView
+                  isNative={isNative}
+                  activeMode={state.activeMode}
+                  queue={state.queue}
+                  skippedNotes={state.skippedNotes}
+                  isRunning={state.isRunningQueue}
+                  isPaused={state.isPausedQueue}
+                  generatedScript={state.generatedScript}
+                  probeResults={state.probeResults}
+                  probing={state.probing}
+                  onExecute={() => void handleExecuteQueue()}
+                  onCancel={() => void state.cancelQueue()}
+                  onPause={() => void state.pauseQueue()}
+                  onResume={() => void state.resumeQueue()}
+                  onSkipItem={(id) => void state.skipQueueItem(id)}
+                  onRemoveItem={state.removeQueueItem}
+                  onClearCompleted={state.clearCompletedQueue}
+                  onRetryItems={(ids) => void state.retryQueueItems(ids)}
+                  onSaveQueueAsPreset={handleSaveQueueAsPreset}
+                  onVerifyQueueUrls={(ids) => void state.verifyOfficialUrls(ids)}
+                  onStageQueueOffline={(ids) => void state.stageOfflinePackages(ids)}
+                  stagingOffline={state.stagingOffline}
+                  stagingPackageIds={state.stagingPackageIds}
+                  stagedPackageIds={state.stagedPackageIds}
+                  onPlanExpress={() => handleStartMode('express')}
+                />
+              )}
 
-            {activeSection === 'offline' && (
-              <OfflineView
-                isNative={isNative}
-                directory={isNative ? state.settings.offlineDirectory : state.offlineDir || './offline-cache'}
-                onChangeDirectory={(dir) => state.updateSettings({ offlineDirectory: dir })}
-                manifest={state.offlineManifest}
-                selectedIds={state.selectedIds}
-                stagingOffline={state.stagingOffline}
-                onStageSelected={(ids) => void state.stageOfflinePackages(ids)}
-                onVerifyManifest={() => void state.verifyOfflineCollection()}
-                onRemovePackage={(id) => void state.removeOfflinePackage(id)}
-                onSelectNativeDir={() => void handleSelectNativeDir()}
-              />
-            )}
+              {activeSection === 'offline' && (
+                <OfflineView
+                  isNative={isNative}
+                  directory={isNative ? state.settings.offlineDirectory : state.offlineDir || './offline-cache'}
+                  onChangeDirectory={(dir) => state.updateSettings({ offlineDirectory: dir })}
+                  manifest={state.offlineManifest}
+                  selectedIds={state.selectedIds}
+                  stagingOffline={state.stagingOffline}
+                  onStageSelected={(ids) => void state.stageOfflinePackages(ids)}
+                  onVerifyManifest={() => void state.verifyOfflineCollection()}
+                  onRemovePackage={(id) => void state.removeOfflinePackage(id)}
+                  onSelectNativeDir={() => void handleSelectNativeDir()}
+                  onExportManifest={() => void state.exportOfflineManifest()}
+                  onImportManifest={(raw) => void state.importOfflineManifest(raw)}
+                />
+              )}
 
-            {!isNative && activeSection === 'reports' && (
-              <ReportsView
-                system={state.system}
-                lastReport={state.lastReport}
-                buildKitFiles={state.buildKitFiles}
-                onImportScanJson={state.importSystemScanJson}
-              />
-            )}
+              {!isNative && activeSection === 'reports' && (
+                <ReportsView
+                  system={state.system}
+                  lastReport={state.lastReport}
+                  buildKitFiles={state.buildKitFiles}
+                  onImportScanJson={state.importSystemScanJson}
+                />
+              )}
 
               {activeSection === 'settings' && (
                 <SettingsView
                   settings={state.settings}
                   onUpdate={state.updateSettings}
+                  updateInfo={state.updateInfo}
+                  checkingUpdate={state.checkingUpdate}
+                  onCheckUpdates={() => void state.checkForAppUpdates(false)}
                 />
               )}
             </Suspense>
@@ -271,6 +378,17 @@ export default function App() {
           />
         </div>
       </div>
+
+      <GlobalSearchModal
+        open={searchOpen}
+        onClose={closeSearch}
+        system={state.system}
+        detections={state.detections}
+        selectedIds={state.selectedIds}
+        onToggleSelect={state.togglePackageSelection}
+        onQueuePackage={(id) => handleQueueSelected([id])}
+        onJumpToSection={handleSelectSection}
+      />
 
       <ConfirmModal
         open={Boolean(noticeModal)}

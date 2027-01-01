@@ -14,6 +14,10 @@ import {
   Check,
   HardDriveDownload,
   Loader2,
+  Pause,
+  RotateCcw,
+  Trash2,
+  BookmarkPlus,
 } from 'lucide-react';
 import { ALL_CATALOG_PACKAGES } from '../shared/catalog';
 import { estimateTotalSizeMB, formatBytes } from '../shared/rules';
@@ -26,12 +30,19 @@ interface QueueViewProps {
   queue: QueueItem[];
   skippedNotes: Array<{ id: string; name: string; reason: string }>;
   isRunning: boolean;
+  isPaused: boolean;
   generatedScript: string;
   probeResults: Record<string, UrlProbeResult>;
   probing: boolean;
   onExecute: () => void;
   onCancel: () => void;
+  onPause: () => void;
+  onResume: () => void;
   onSkipItem: (id: string) => void;
+  onRemoveItem: (id: string) => void;
+  onClearCompleted: () => void;
+  onRetryItems: (ids: string[]) => void;
+  onSaveQueueAsPreset: (name: string) => void;
   onVerifyQueueUrls: (ids: string[]) => void;
   onStageQueueOffline: (ids: string[]) => void;
   stagingOffline: boolean;
@@ -52,6 +63,7 @@ const STATE_META: Record<QueueItemState, { label: string; color: string; icon: t
   failed: { label: 'Failed', color: 'text-rose-400', icon: XCircle },
   cancelled: { label: 'Cancelled', color: 'text-[#8b95a5]', icon: Square },
   reboot_required: { label: 'Reboot Required', color: 'text-amber-400', icon: AlertTriangle },
+  paused: { label: 'Paused', color: 'text-amber-300', icon: Pause },
 };
 
 export function QueueView({
@@ -60,12 +72,19 @@ export function QueueView({
   queue,
   skippedNotes,
   isRunning,
+  isPaused,
   generatedScript,
   probeResults,
   probing,
   onExecute,
   onCancel,
+  onPause,
+  onResume,
   onSkipItem,
+  onRemoveItem,
+  onClearCompleted,
+  onRetryItems,
+  onSaveQueueAsPreset,
   onVerifyQueueUrls,
   onStageQueueOffline,
   stagingOffline,
@@ -75,10 +94,16 @@ export function QueueView({
 }: QueueViewProps) {
   const [showScript, setShowScript] = useState(false);
   const [copiedScript, setCopiedScript] = useState(false);
+  const [showPresetInput, setShowPresetInput] = useState(false);
+  const [presetName, setPresetName] = useState('');
 
   const completedCount = queue.filter((q) => q.state === 'completed' || q.state === 'reboot_required').length;
-  const failedCount = queue.filter((q) => q.state === 'failed').length;
+  const failedItems = queue.filter((q) => q.state === 'failed');
+  const failedCount = failedItems.length;
   const skippedCount = queue.filter((q) => q.state === 'skipped').length;
+  const clearableCount = queue.filter(
+    (q) => q.state === 'completed' || q.state === 'skipped' || q.state === 'cancelled'
+  ).length;
   const rebootNeeded = queue.some((q) => q.rebootRequired || q.state === 'reboot_required');
   const overallPct = queue.length > 0 ? Math.round(((completedCount + skippedCount + failedCount) / queue.length) * 100) : 0;
 
@@ -137,18 +162,56 @@ export function QueueView({
                 <Terminal size={14} />
                 <span>{showScript ? 'Hide Script' : 'PowerShell Script'}</span>
               </button>
+              <button
+                type="button"
+                onClick={() => setShowPresetInput((v) => !v)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md bg-[#20242a] hover:bg-[#2a3039] border border-white/[0.08] text-xs font-medium text-[#e2e8f0] btn-press whitespace-nowrap"
+              >
+                <BookmarkPlus size={14} />
+                <span>Save Preset</span>
+              </button>
+              {failedCount > 0 && !isRunning && (
+                <button
+                  type="button"
+                  onClick={() => onRetryItems(failedItems.map((f) => f.packageId))}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/30 text-xs font-medium text-amber-300 btn-press whitespace-nowrap"
+                >
+                  <RotateCcw size={14} />
+                  <span>Retry Failed ({failedCount})</span>
+                </button>
+              )}
+              {clearableCount > 0 && !isRunning && (
+                <button
+                  type="button"
+                  onClick={onClearCompleted}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md bg-[#20242a] hover:bg-[#2a3039] border border-white/[0.08] text-xs font-medium text-[#a1aab7] hover:text-white btn-press whitespace-nowrap"
+                >
+                  <Trash2 size={14} />
+                  <span>Clear Done ({clearableCount})</span>
+                </button>
+              )}
             </>
           )}
 
           {isRunning ? (
-            <button
-              type="button"
-              onClick={onCancel}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-rose-600 hover:bg-rose-700 text-xs font-medium text-white btn-press whitespace-nowrap"
-            >
-              <Square size={13} />
-              <span>Cancel Queue</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={isPaused ? onResume : onPause}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#2a3039] hover:bg-[#323944] border border-white/[0.1] text-xs font-medium text-[#f1f5f9] btn-press whitespace-nowrap"
+              >
+                {isPaused ? <Play size={13} /> : <Pause size={13} />}
+                <span>{isPaused ? 'Resume' : 'Pause'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={onCancel}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-rose-600 hover:bg-rose-700 text-xs font-medium text-white btn-press whitespace-nowrap"
+              >
+                <Square size={13} />
+                <span>Cancel Queue</span>
+              </button>
+            </>
           ) : isNative ? (
             <button
               type="button"
@@ -172,6 +235,46 @@ export function QueueView({
           )}
         </div>
       </div>
+
+      {/* Inline Save Queue as Preset */}
+      {showPresetInput && queue.length > 0 && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!presetName.trim()) return;
+            onSaveQueueAsPreset(presetName.trim());
+            setPresetName('');
+            setShowPresetInput(false);
+          }}
+          className="rounded-lg bg-[#1b1e23] border border-white/[0.1] px-4 py-3 flex flex-col sm:flex-row sm:items-center gap-2.5"
+        >
+          <input
+            type="text"
+            value={presetName}
+            onChange={(e) => setPresetName(e.target.value)}
+            placeholder={`Name this preset (${queue.length} queued packages)...`}
+            aria-label="Preset name"
+            required
+            className="flex-1 px-3 py-1.5 rounded-md bg-[#16181c] border border-white/[0.08] text-xs text-[#f1f5f9] placeholder:text-[#707a88] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
+          />
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowPresetInput(false)}
+              className="px-3 py-1.5 rounded-md text-xs text-[#a1aab7] hover:text-white btn-press"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-xs font-medium text-white btn-press"
+            >
+              <Check size={13} />
+              <span>Save</span>
+            </button>
+          </div>
+        </form>
+      )}
 
       {/* Overall Progress Bar */}
       {queue.length > 0 && (
@@ -344,7 +447,18 @@ export function QueueView({
                         );
                       })()
                     )}
-                    {(item.state === 'pending' || item.state === 'planned' || item.state === 'downloading') && (
+                    {(item.state === 'failed' || item.state === 'cancelled' || item.state === 'skipped') && !isRunning && (
+                      <button
+                        type="button"
+                        onClick={() => onRetryItems([item.packageId])}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/30 text-[11px] font-medium text-amber-300 btn-press"
+                        aria-label={`Retry ${item.name}`}
+                      >
+                        <RotateCcw size={12} />
+                        <span>Retry</span>
+                      </button>
+                    )}
+                    {(item.state === 'pending' || item.state === 'planned' || item.state === 'downloading' || item.state === 'paused') && (
                       <button
                         type="button"
                         onClick={() => onSkipItem(item.packageId)}
@@ -352,6 +466,17 @@ export function QueueView({
                       >
                         <SkipForward size={12} />
                         <span>Skip</span>
+                      </button>
+                    )}
+                    {item.state !== 'installing' && item.state !== 'downloading' && (
+                      <button
+                        type="button"
+                        onClick={() => onRemoveItem(item.packageId)}
+                        className="inline-flex items-center justify-center w-7 h-7 rounded-md text-[#8b95a5] hover:text-rose-400 hover:bg-rose-500/10 btn-press"
+                        aria-label={`Remove ${item.name} from queue`}
+                        title="Remove from queue"
+                      >
+                        <Trash2 size={13} />
                       </button>
                     )}
                   </div>

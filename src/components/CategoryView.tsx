@@ -11,6 +11,8 @@ import {
   AlertCircle,
   Loader2,
   Check,
+  LayoutGrid,
+  List,
 } from 'lucide-react';
 import {
   JAVA_DISTRIBUTIONS,
@@ -20,6 +22,7 @@ import {
 } from '../shared/catalog';
 import { getEffectiveStatus, isPackageCompatible } from '../shared/rules';
 import type {
+  CatalogViewMode,
   DetectionRecord,
   DotNetVariant,
   JavaDistribution,
@@ -47,6 +50,8 @@ interface CategoryViewProps {
   stagingPackageIds?: Set<string>;
   stagedPackageIds?: Set<string>;
   onQueueSelected: (ids: string[]) => void;
+  viewMode?: CatalogViewMode;
+  onChangeViewMode?: (mode: CatalogViewMode) => void;
 }
 
 export const CategoryView = memo(function CategoryView({
@@ -66,6 +71,8 @@ export const CategoryView = memo(function CategoryView({
   stagingPackageIds = new Set(),
   stagedPackageIds = new Set(),
   onQueueSelected,
+  viewMode = 'table',
+  onChangeViewMode,
 }: CategoryViewProps) {
   const meta = getCategoryMeta(categoryId);
   const [search, setSearch] = useState('');
@@ -259,10 +266,142 @@ export const CategoryView = memo(function CategoryView({
           >
             Clear
           </button>
+          {onChangeViewMode && (
+            <div className="inline-flex items-center p-0.5 rounded-md bg-[#1b1e23] border border-white/[0.08]" role="group" aria-label="View layout">
+              <button
+                type="button"
+                onClick={() => onChangeViewMode('table')}
+                className={`inline-flex items-center justify-center w-7 h-7 rounded btn-press ${
+                  viewMode === 'table' ? 'bg-[var(--accent)] text-white' : 'text-[#8b95a5] hover:text-white'
+                }`}
+                aria-label="Table view"
+                aria-pressed={viewMode === 'table'}
+                title="Table view"
+              >
+                <List size={14} />
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeViewMode('grid')}
+                className={`inline-flex items-center justify-center w-7 h-7 rounded btn-press ${
+                  viewMode === 'grid' ? 'bg-[var(--accent)] text-white' : 'text-[#8b95a5] hover:text-white'
+                }`}
+                aria-label="Compact grid view"
+                aria-pressed={viewMode === 'grid'}
+                title="Compact grid view"
+              >
+                <LayoutGrid size={14} />
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Runtime Table */}
+      {/* Runtime Table or Compact Grid */}
+      {viewMode === 'grid' ? (
+        filtered.length === 0 ? (
+          <div className="rounded-lg bg-[#20242a] border border-white/[0.07] px-4 py-10 text-center text-xs text-[#8b95a5]">
+            No runtime packages match your search or filter settings.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {filtered.map((pkg) => {
+              const status = system ? getEffectiveStatus(pkg, system, detections) : 'Not Scanned';
+              const selectable = pkg.installType !== 'check_only' && pkg.installType !== 'retired';
+              const selected = selectedIds.has(pkg.id);
+              const isStagingThis = stagingPackageIds.has(pkg.id);
+              const isStaged = stagedPackageIds.has(pkg.id);
+              const url = resolvePackageUrl(pkg, javaDistribution);
+              return (
+                <div
+                  key={pkg.id}
+                  className={`rounded-lg bg-[#20242a] border p-3.5 flex flex-col gap-2.5 transition-colors ${
+                    pkg.supersededBy ? 'opacity-70' : ''
+                  } ${selected ? 'border-[var(--accent)]/60' : 'border-white/[0.07] hover:border-white/[0.14]'}`}
+                >
+                  <div className="flex items-start gap-2.5">
+                    {selectable ? (
+                      <button
+                        type="button"
+                        onClick={() => onToggleSelect(pkg.id)}
+                        className="text-[#8b95a5] hover:text-white mt-0.5 shrink-0"
+                        aria-label={`${selected ? 'Deselect' : 'Select'} ${pkg.name} ${pkg.architecture}`}
+                        aria-pressed={selected}
+                      >
+                        {selected ? (
+                          <CheckSquare size={15} className="text-[var(--accent)]" />
+                        ) : (
+                          <Square size={15} />
+                        )}
+                      </button>
+                    ) : (
+                      <span className="w-[15px] shrink-0" />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[13px] font-semibold text-[#f1f5f9] truncate">
+                        {pkg.name}
+                      </div>
+                      <div className="flex items-center gap-1.5 text-[11px] font-mono text-[#707a88] mt-0.5">
+                        <span>{pkg.version}</span>
+                        <span>·</span>
+                        <span>{pkg.architecture}</span>
+                      </div>
+                    </div>
+                    <span className="text-[11px] font-mono tabular-nums text-[#a1aab7] shrink-0">
+                      {pkg.approxSizeMB > 0 ? `${pkg.approxSizeMB} MB` : '—'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 mt-auto pt-1 border-t border-white/[0.05]">
+                    <StatusLabel status={status} />
+                    <div className="flex items-center gap-1">
+                      {selectable && pkg.installType !== 'dism' && (
+                        <button
+                          type="button"
+                          onClick={() => onStageOffline([pkg.id])}
+                          disabled={isStagingThis || stagingOffline}
+                          className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium border btn-press ${
+                            isStaged
+                              ? 'bg-emerald-950/40 text-emerald-300 border-emerald-500/30'
+                              : 'bg-[#2a3039] hover:bg-[#323944] text-[#e2e8f0] border-white/[0.07]'
+                          }`}
+                        >
+                          {isStagingThis ? (
+                            <Loader2 size={11} className="animate-spin text-[var(--accent)]" />
+                          ) : isStaged ? (
+                            <Check size={11} className="text-emerald-400" />
+                          ) : (
+                            <HardDriveDownload size={11} />
+                          )}
+                          <span>{isStaged ? 'Staged' : 'Stage'}</span>
+                        </button>
+                      )}
+                      {selectable && (
+                        <button
+                          type="button"
+                          onClick={() => onQueueSelected([pkg.id])}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#2a3039] hover:bg-[var(--accent)] text-[11px] font-medium text-[#f1f5f9] border border-white/[0.07] btn-press"
+                        >
+                          <ListPlus size={11} />
+                          <span>Queue</span>
+                        </button>
+                      )}
+                      <a
+                        href={url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center justify-center w-6 h-6 rounded text-[#8b95a5] hover:text-white hover:bg-white/[0.08]"
+                        title={`Official source: ${url}`}
+                      >
+                        <ExternalLink size={12} />
+                      </a>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )
+      ) : (
       <div className="rounded-lg bg-[#20242a] border border-white/[0.07] overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
@@ -456,6 +595,7 @@ export const CategoryView = memo(function CategoryView({
           </table>
         </div>
       </div>
+      )}
     </div>
   );
 });

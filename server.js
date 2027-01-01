@@ -1028,6 +1028,14 @@ var RUNTIME_PACKAGES = [
     expectedExitCodes: [0, 1638, 3010]
   }
 ];
+var SOFTWARE_GROUPS = [
+  { id: "office", label: "Microsoft 365 Offline" },
+  { id: "browsers", label: "Web Browsers" },
+  { id: "utilities", label: "Utilities & PDF" },
+  { id: "media", label: "Media & Conferencing" },
+  { id: "dev", label: "Editors & Dev Tools" },
+  { id: "drivers", label: "Display Drivers" }
+];
 var SOFTWARE_PACKAGES = [
   {
     id: "m365-proplus-offline",
@@ -2628,6 +2636,75 @@ function generatePowerShellScript(options) {
   return lines.join("\n");
 }
 
+// src/shared/features.ts
+var PACKAGE_BY_ID = new Map(ALL_CATALOG_PACKAGES.map((p) => [p.id, p]));
+function compareSemver(current, candidate) {
+  const parse = (raw) => {
+    const cleaned = raw.trim().replace(/^v/i, "");
+    const [core, pre = ""] = cleaned.split("-", 2);
+    const nums = core.split(".").map((n) => {
+      const parsed = Number.parseInt(n, 10);
+      return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+    });
+    return { nums: [nums[0] ?? 0, nums[1] ?? 0, nums[2] ?? 0], pre };
+  };
+  const a = parse(current);
+  const b = parse(candidate);
+  for (let i = 0; i < 3; i += 1) {
+    if (a.nums[i] !== b.nums[i]) return a.nums[i] < b.nums[i] ? -1 : 1;
+  }
+  if (a.pre === b.pre) return 0;
+  if (!a.pre && b.pre) return 1;
+  if (a.pre && !b.pre) return -1;
+  return a.pre.localeCompare(b.pre);
+}
+var SOFTWARE_GROUP_LABELS = new Map(SOFTWARE_GROUPS.map((g) => [g.id, g.label]));
+function parseManifestJson(raw) {
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.packages)) {
+      return { ok: false, error: 'Manifest JSON must contain a "packages" array.' };
+    }
+    const entries = [];
+    for (const item of parsed.packages) {
+      if (!item || typeof item !== "object") continue;
+      if (typeof item.packageId !== "string" || typeof item.fileName !== "string" || typeof item.sha256 !== "string") {
+        return { ok: false, error: "Each manifest entry requires packageId, fileName, and sha256 strings." };
+      }
+      if (typeof item.officialUrl === "string" && item.officialUrl && !isOfficialHttpsUrl(item.officialUrl)) {
+        return { ok: false, error: `Blocked non-official URL in manifest for "${item.packageId}".` };
+      }
+      entries.push({
+        packageId: item.packageId,
+        name: typeof item.name === "string" ? item.name : item.packageId,
+        version: typeof item.version === "string" ? item.version : "Unknown",
+        architecture: item.architecture === "x86" || item.architecture === "x64" || item.architecture === "arm64" ? item.architecture : "any",
+        fileName: item.fileName.split(/[/\\]/).filter(Boolean).pop() || item.packageId,
+        sizeBytes: typeof item.sizeBytes === "number" && item.sizeBytes >= 0 ? item.sizeBytes : 0,
+        sha256: item.sha256.trim().toLowerCase(),
+        officialUrl: typeof item.officialUrl === "string" ? item.officialUrl : "",
+        silentArgs: Array.isArray(item.silentArgs) ? item.silentArgs.filter((a) => typeof a === "string") : [],
+        installType: item.installType === "exe" || item.installType === "msi" || item.installType === "img" || item.installType === "dism" || item.installType === "check_only" || item.installType === "retired" ? item.installType : "exe",
+        verified: false,
+        downloadedAt: typeof item.downloadedAt === "string" ? item.downloadedAt : (/* @__PURE__ */ new Date()).toISOString()
+      });
+    }
+    return {
+      ok: true,
+      manifest: {
+        schemaVersion: typeof parsed.schemaVersion === "number" ? parsed.schemaVersion : 1,
+        appName: "RJSP AIO",
+        appVersion: typeof parsed.appVersion === "string" ? parsed.appVersion : "1.0.8",
+        createdAt: typeof parsed.createdAt === "string" ? parsed.createdAt : (/* @__PURE__ */ new Date()).toISOString(),
+        directory: typeof parsed.directory === "string" ? parsed.directory : "",
+        packages: entries
+      }
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "Invalid JSON file." };
+  }
+}
+
 // server.ts
 var __filename = fileURLToPath(import.meta.url);
 var __dirname = path.dirname(__filename);
@@ -2635,9 +2712,9 @@ var ROOT_DIR = __dirname;
 var APP_VERSION = (() => {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.resolve(ROOT_DIR, "package.json"), "utf8"));
-    return pkg.version || "1.0.7";
+    return pkg.version || "1.0.8";
   } catch {
-    return "1.0.7";
+    return "1.0.8";
   }
 })();
 var OFFLINE_BASE_DIR = path.resolve(ROOT_DIR, "offline-cache");
@@ -3042,6 +3119,89 @@ async function createApp() {
     res.setHeader("Content-Type", "application/json; charset=utf-8");
     res.setHeader("Content-Disposition", 'attachment; filename="rjsp-aio-offline-manifest.json"');
     res.send(JSON.stringify(manifest, null, 2));
+  });
+  app.post("/api/offline/manifest/import", (req, res) => {
+    const raw = typeof req.body?.raw === "string" ? req.body.raw : JSON.stringify(req.body?.manifest ?? "");
+    const parsed = parseManifestJson(raw);
+    if (!parsed.ok) {
+      res.status(400).json({ ok: false, error: parsed.error });
+      return;
+    }
+    const current = readManifest();
+    const mergedMap = /* @__PURE__ */ new Map();
+    for (const entry of current.packages) mergedMap.set(entry.packageId, entry);
+    for (const entry of parsed.manifest.packages) {
+      const target = safeOfflinePath(entry.fileName);
+      const exists = Boolean(target && fs.existsSync(target));
+      mergedMap.set(entry.packageId, {
+        ...entry,
+        verified: exists ? mergedMap.get(entry.packageId)?.verified ?? false : false
+      });
+    }
+    const nextManifest = {
+      schemaVersion: 1,
+      appName: "RJSP AIO",
+      appVersion: APP_VERSION,
+      createdAt: (/* @__PURE__ */ new Date()).toISOString(),
+      directory: OFFLINE_BASE_DIR,
+      packages: Array.from(mergedMap.values())
+    };
+    writeManifest(nextManifest);
+    res.json({ ok: true, importedCount: parsed.manifest.packages.length, manifest: nextManifest });
+  });
+  app.get("/api/updates/check", async (_req, res) => {
+    const checkedAt = (/* @__PURE__ */ new Date()).toISOString();
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 7e3);
+    try {
+      const ghRes = await fetch("https://api.github.com/repos/RJSP1996/RJSP-AIO/releases/latest", {
+        headers: {
+          Accept: "application/vnd.github+json",
+          "User-Agent": `RJSP-AIO/${APP_VERSION}`
+        },
+        signal: ctrl.signal
+      });
+      clearTimeout(timer);
+      if (ghRes.status === 404) {
+        const info2 = {
+          currentVersion: APP_VERSION,
+          latestVersion: APP_VERSION,
+          updateAvailable: false,
+          releaseUrl: "https://github.com/RJSP1996/RJSP-AIO/releases",
+          checkedAt
+        };
+        res.json(info2);
+        return;
+      }
+      if (!ghRes.ok) {
+        throw new Error(`GitHub API returned HTTP ${ghRes.status}`);
+      }
+      const data = await ghRes.json();
+      const latestRaw = (data.tag_name || "").trim();
+      const latestVersion = latestRaw.replace(/^v/i, "") || APP_VERSION;
+      const updateAvailable = Boolean(latestRaw) && compareSemver(APP_VERSION, latestRaw) < 0;
+      const info = {
+        currentVersion: APP_VERSION,
+        latestVersion,
+        updateAvailable,
+        releaseUrl: typeof data.html_url === "string" && data.html_url.startsWith("https://github.com/RJSP1996/RJSP-AIO/") ? data.html_url : "https://github.com/RJSP1996/RJSP-AIO/releases",
+        releaseName: typeof data.name === "string" ? data.name : latestRaw || `v${latestVersion}`,
+        publishedAt: typeof data.published_at === "string" ? data.published_at : void 0,
+        releaseNotes: typeof data.body === "string" ? data.body.slice(0, 600) : void 0,
+        checkedAt
+      };
+      res.json(info);
+    } catch (err) {
+      clearTimeout(timer);
+      const info = {
+        currentVersion: APP_VERSION,
+        updateAvailable: false,
+        releaseUrl: "https://github.com/RJSP1996/RJSP-AIO/releases",
+        checkedAt,
+        error: err instanceof Error ? err.message : "Unable to reach GitHub Releases."
+      };
+      res.json(info);
+    }
   });
   app.get("/api/build-kit/status", (_req, res) => {
     const files = BUILD_KIT_PATHS.map((item) => {

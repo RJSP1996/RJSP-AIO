@@ -1,7 +1,9 @@
+import { useRef } from 'react';
 import {
   HardDriveDownload,
   ShieldCheck,
   FileJson,
+  Upload,
   Trash2,
   FolderOpen,
   RefreshCw,
@@ -22,6 +24,8 @@ interface OfflineViewProps {
   onVerifyManifest: () => void;
   onRemovePackage: (id: string) => void;
   onSelectNativeDir: () => void;
+  onExportManifest: () => void;
+  onImportManifest: (raw: string) => void;
 }
 
 export function OfflineView({
@@ -35,7 +39,22 @@ export function OfflineView({
   onVerifyManifest,
   onRemovePackage,
   onSelectNativeDir,
+  onExportManifest,
+  onImportManifest,
 }: OfflineViewProps) {
+  const manifestInputRef = useRef<HTMLInputElement>(null);
+
+  const handleImportClick = async () => {
+    if (window.rjspNative?.openTextFile) {
+      const res = await window.rjspNative.openTextFile({
+        filters: [{ name: 'Offline Manifest JSON', extensions: ['json'] }],
+      });
+      if (res.ok && res.content) onImportManifest(res.content);
+      return;
+    }
+    manifestInputRef.current?.click();
+  };
+
   const downloadableSelected = ALL_CATALOG_PACKAGES.filter(
     (p) =>
       selectedIds.has(p.id) &&
@@ -69,13 +88,36 @@ export function OfflineView({
             <RefreshCw size={14} />
             <span>Verify Integrity</span>
           </button>
-          <a
-            href="/api/offline/manifest/download"
+          <input
+            ref={manifestInputRef}
+            type="file"
+            accept=".json,application/json"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (!file) return;
+              const reader = new FileReader();
+              reader.onload = () => onImportManifest(String(reader.result || ''));
+              reader.readAsText(file);
+              e.target.value = '';
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => void handleImportClick()}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md bg-[#20242a] hover:bg-[#2a3039] border border-white/[0.08] text-xs font-medium text-[#e2e8f0] btn-press whitespace-nowrap"
+          >
+            <Upload size={14} />
+            <span>Import Manifest</span>
+          </button>
+          <button
+            type="button"
+            onClick={onExportManifest}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md bg-[#20242a] hover:bg-[#2a3039] border border-white/[0.08] text-xs font-medium text-[#e2e8f0] btn-press whitespace-nowrap"
           >
             <FileJson size={14} />
             <span>Export Manifest</span>
-          </a>
+          </button>
           <button
             type="button"
             onClick={() => onStageSelected(missingSelected.slice(0, isNative ? missingSelected.length : 8).map((p) => p.id))}

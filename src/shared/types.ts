@@ -53,6 +53,7 @@ export type QueueItemState =
   | 'failed'
   | 'cancelled'
   | 'reboot_required'
+  | 'paused'
   | 'planned';
 
 export interface RuntimeCategoryMeta {
@@ -193,6 +194,30 @@ export interface OfflineManifest {
   packages: OfflineManifestEntry[];
 }
 
+export type CatalogViewMode = 'table' | 'grid';
+
+export interface InstallPreset {
+  id: string;
+  name: string;
+  description: string;
+  builtIn: boolean;
+  packageIds: string[];
+  includeMatchingGpuDriver?: boolean;
+  createdAt?: string;
+}
+
+export interface AppUpdateInfo {
+  currentVersion: string;
+  latestVersion?: string;
+  updateAvailable: boolean;
+  releaseUrl?: string;
+  releaseName?: string;
+  publishedAt?: string;
+  releaseNotes?: string;
+  checkedAt: string;
+  error?: string;
+}
+
 export interface AppSettings {
   accentTheme: AccentTheme;
   javaDistribution: JavaDistribution;
@@ -202,6 +227,7 @@ export interface AppSettings {
   autoRebootAllowed: boolean;
   offlineDirectory: string;
   includeOptionalInFull: boolean;
+  catalogViewMode?: CatalogViewMode;
 }
 
 export interface InstallReport {
@@ -272,6 +298,8 @@ export interface RJSPNativeAPI {
     javaDistribution: JavaDistribution;
   }) => Promise<{ ok: boolean; report: InstallReport }>;
   cancelQueue: () => Promise<void>;
+  pauseQueue: () => Promise<void>;
+  resumeQueue: () => Promise<void>;
   skipCurrentPackage: (packageId: string) => Promise<void>;
   onInstallEvent: (cb: (event: NativeInstallEvent) => void) => () => void;
   downloadOfflineCollection: (payload: {
@@ -286,7 +314,15 @@ export interface RJSPNativeAPI {
     corrupted: string[];
     error?: string;
   }>;
+  importOfflineManifest: (payload: { directory: string; raw: string }) => Promise<{
+    ok: boolean;
+    importedCount?: number;
+    manifest?: OfflineManifest;
+    error?: string;
+  }>;
   saveTextFile: (payload: { defaultName: string; content: string; filters: Array<{ name: string; extensions: string[] }> }) => Promise<{ ok: boolean; path?: string }>;
+  openTextFile: (payload: { filters: Array<{ name: string; extensions: string[] }> }) => Promise<{ ok: boolean; content?: string; path?: string }>;
+  checkForUpdates: () => Promise<AppUpdateInfo>;
   openPath: (targetPath: string) => Promise<void>;
 }
 
